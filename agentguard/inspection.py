@@ -3,7 +3,7 @@ import base64
 import difflib
 import json
 
-from . import core, objects, retention
+from . import core, objects, retention, validation
 
 
 def summary(record):
@@ -83,15 +83,36 @@ def diff_report(record, contents=False, paths=(), *, root=None, phase='session')
 def compare_report(source, target, *, from_snapshot, to_snapshot, root, contents=False, paths=()):
     before = _snapshot_manifest(source, from_snapshot)
     after = _snapshot_manifest(target, to_snapshot)
-    changed = [path for path in core.changes(before, after)
-               if not _same_file(before.get(path), after.get(path))]
     return {
         'from': {'session': source['id'], 'snapshot': from_snapshot,
                  'snapshot_excludes': source.get('snapshot_excludes', [])},
         'to': {'session': target['id'], 'snapshot': to_snapshot,
                'snapshot_excludes': target.get('snapshot_excludes', [])},
-        'changes': _change_rows(before, after, changed, contents, paths, root),
+        'changes': _comparison_rows(before, after, contents, paths, root),
     }
+
+
+def drift_report(root, record, snapshot, settings, *, contents=False, paths=()):
+    before = _snapshot_manifest(record, snapshot)
+    for path in paths:
+        if not validation.valid_snapshot_path(path):
+            raise ValueError('Expected an exact workspace-relative path: ' + json.dumps(path))
+    excludes = record.get('snapshot_excludes', [])
+    limits = dict(settings.get('snapshots', {}), exclude=excludes)
+    current = core.capture(root, {'snapshots': limits}, paths=paths or None, contents=contents)
+    if paths:
+        before = {path: before[path] for path in paths if path in before}
+        current = {path: current[path] for path in paths if path in current}
+    return {
+        'session': record['id'], 'snapshot': snapshot, 'snapshot_excludes': excludes,
+        'changes': _comparison_rows(before, current, contents, (), root),
+    }
+
+
+def _comparison_rows(before, after, contents, paths, root):
+    changed = [path for path in core.changes(before, after)
+               if not _same_file(before.get(path), after.get(path))]
+    return _change_rows(before, after, changed, contents, paths, root)
 
 
 def _same_file(old, new):

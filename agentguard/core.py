@@ -95,7 +95,8 @@ def dangerous(command, settings):
     return bool(evaluate(command, settings)['matched_rules'])
 
 
-def capture(root, settings=None, *, paths=None):
+def capture(root, settings=None, *, paths=None, contents=True):
+    """Read live entries, keeping file bytes or only their content digests."""
     limits = (settings or {}).get('snapshots', {})
     result = {}
     total = 0
@@ -121,7 +122,12 @@ def capture(root, settings=None, *, paths=None):
             if cap is not None and len(content) > cap:
                 raise ValueError(f'Snapshot byte budget exceeded at {json.dumps(key)}')
             total += len(content)
-            result[key] = {'kind': 'file', 'mode': mode, 'data': base64.b64encode(content).decode('ascii')}
+            entry = {'kind': 'file', 'mode': mode}
+            if contents:
+                entry['data'] = base64.b64encode(content).decode('ascii')
+            else:
+                entry['object'] = objects.digest(content)
+            result[key] = entry
         else:
             raise ValueError(f'Unsupported special file: {json.dumps(key)}')
     return result

@@ -109,6 +109,64 @@ class Inspection(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(result.output, 'modified: "mode"\n')
 
+    def test_drift_reports_live_changes_without_saving_or_opening_objects(self):
+        Path('a').write_text('old')
+        Path('b').touch()
+        Path('link').symlink_to('a')
+        self.run_script('pass')
+        root = Path.cwd()
+        manifest = next(core.snapshot_directory(root).glob('*.json'))
+        original = manifest.read_bytes()
+        object_names = sorted(objects.directory(root).iterdir())
+        Path('a').write_text('new')
+        Path('b').unlink()
+        Path('c').touch()
+        Path('link').unlink()
+        Path('link').symlink_to('missing')
+
+        with patch.object(objects, 'read', side_effect=AssertionError('Unexpected object read')):
+            result = self.runner.invoke(main, ['drift', '--json', '--exit-code'])
+        self.assertEqual(result.exit_code, 3, result.output)
+        report = json.loads(result.output)
+        self.assertEqual(report['session'], manifest.stem)
+        self.assertEqual(report['snapshot'], 'after')
+        self.assertEqual([(change['path'], change['change']) for change in report['changes']],
+                         [('a', 'modified'), ('b', 'deleted'), ('c', 'added'), ('link', 'modified')])
+        self.assertNotIn('patch', result.output)
+        self.assertNotIn('missing', result.output)
+        self.assertEqual(list(core.snapshot_directory(root).glob('*.json')), [manifest])
+        self.assertEqual(manifest.read_bytes(), original)
+        self.assertEqual(sorted(objects.directory(root).iterdir()), object_names)
+
+    def test_drift_uses_original_exclusions_current_budget_and_exact_paths(self):
+        config = Path('.agentguard/config.toml')
+        config.write_text('[snapshots]\nexclude = ["cache"]\n')
+        Path('a').write_text('start')
+        self.run_script("from pathlib import Path; Path('a').write_text('agent')")
+        record = core.load_session_manifest(Path.cwd())
+        config.write_text('[snapshots]\nexclude = ["a"]\nmax_file_bytes = 8\n')
+        Path('cache').write_bytes(b'x' * 100)
+        Path('other').write_bytes(b'x' * 100)
+
+        args = ['drift', '--json', '--exit-code', '--path', 'a', '--path', 'cache']
+        clean = self.runner.invoke(main, args)
+        self.assertEqual(clean.exit_code, 0, clean.output)
+        self.assertEqual(json.loads(clean.output)['changes'], [])
+        preview = self.runner.invoke(main, [*args, '--session', record['id'], '--snapshot', 'before', '--contents'])
+        self.assertEqual(preview.exit_code, 3, preview.output)
+        report = json.loads(preview.output)
+        self.assertEqual(report['snapshot_excludes'], ['cache'])
+        [change] = report['changes']
+        self.assertEqual(change['path'], 'a')
+        self.assertIn('-start', change['patch'])
+        self.assertIn('+agent', change['patch'])
+        invalid = self.runner.invoke(main, ['drift', '--path', './a'])
+        self.assertEqual(invalid.exit_code, 1, invalid.output)
+        self.assertIn('exact workspace-relative path', invalid.output)
+        over_budget = self.runner.invoke(main, ['drift', '--exit-code'])
+        self.assertEqual(over_budget.exit_code, 1, over_budget.output)
+        self.assertIn('budget exceeded', over_budget.output)
+
     def test_show_emits_exact_bytes_from_selected_session(self):
         Path('asset').write_bytes(b'original')
         Path('other').write_bytes(b'unrelated object')

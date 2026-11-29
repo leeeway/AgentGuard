@@ -306,6 +306,17 @@ agentguard compare "$FIRST_SESSION_ID" "$SECOND_SESSION_ID" \
 
 JSON 的 `from` 和 `to` 标明各自的会话、快照阶段和排除规则，`changes` 沿用 `diff` 的结构。新增与删除表示路径在其中一份清单中出现。两次会话采用不同的排除规则时，请结合各自的记录范围解读。
 
+### 检查工作区与快照的差异
+
+```bash
+agentguard drift --json --exit-code
+agentguard drift --snapshot before --path src/main.py --contents
+```
+
+`drift` 默认将当前工作区与最新会话的结束快照比较。可用 `--session` 指定完整会话 ID，并用 `--snapshot` 选择 `before`、`before-verification` 或 `after`。比较沿用该会话的排除规则和当前配置的快照容量预算。可重复传入 `--path`，只检查精确路径，未变更或两侧都不存在的路径不会产生差异。
+
+比较期间持有工作区锁，读取当前文件内容以检测变化，默认只保留内容哈希。显式传入 `--contents` 可查看正文差异。JSON 返回会话 ID、快照阶段、会话排除规则和 `changes`。加上 `--exit-code` 后，有差异返回 3，无差异返回 0，读取或检查失败返回 1。
+
 ### 从快照提取单个文件
 
 ```bash
@@ -654,6 +665,7 @@ max_history = 30
 - [x] 会话历史、JSON 元数据与按路径查看文本差异
 - [x] 基于清单的历史查询、按需读取差异正文与去重校验
 - [x] 跨会话和阶段比较保存的快照
+- [x] 工作区与快照比较、按路径检查和 CI 差异退出码
 - [x] 从指定会话和阶段提取单个文件的原始字节
 - [x] 会话决策审计日志、Python/Node.js Hook 事件与 JSON 查询
 - [x] 审计归档日志保留策略、清理预览与快照关联保护

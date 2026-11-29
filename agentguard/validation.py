@@ -15,13 +15,16 @@ def session_id(value):
         raise ValueError('Invalid snapshot identifier')
 
 
+def valid_snapshot_path(path):
+    return (isinstance(path, str) and bool(path) and '\x00' not in path
+            and all(part not in ('', '.', '..', '.git', '.agentguard') for part in path.split('/')))
+
+
 def manifest(value, *, object_refs=False):
     if not isinstance(value, dict):
         raise ValueError('Snapshot manifest must be an object')
     for path, entry in value.items():
-        if not isinstance(path, str) or not path or '\x00' in path or any(
-            part in ('', '.', '..', '.git', '.agentguard') for part in path.split('/')
-        ):
+        if not valid_snapshot_path(path):
             raise ValueError('Unsafe path in snapshot')
         if not isinstance(entry, dict) or entry.get('kind') not in ('file', 'dir', 'link'):
             raise ValueError('Invalid snapshot entry kind')
