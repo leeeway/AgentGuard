@@ -310,12 +310,13 @@ JSON 的 `from` 和 `to` 标明各自的会话、快照阶段和排除规则，`
 
 ```bash
 agentguard drift --json --exit-code
+agentguard drift --under src --under tests --path pyproject.toml --exit-code
 agentguard drift --snapshot before --path src/main.py --contents
 ```
 
-`drift` 默认将当前工作区与最新会话的结束快照比较。可用 `--session` 指定完整会话 ID，并用 `--snapshot` 选择 `before`、`before-verification` 或 `after`。比较沿用该会话的排除规则和当前配置的快照容量预算。可重复传入 `--path`，只检查精确路径，未变更或两侧都不存在的路径不会产生差异。
+`drift` 默认将当前工作区与最新会话的结束快照比较。可用 `--session` 指定完整会话 ID，并用 `--snapshot` 选择 `before`、`before-verification` 或 `after`。比较沿用该会话的排除规则和当前配置的快照容量预算。`--path` 检查精确路径，`--under` 检查目录本身及其后代。两种选项都可重复或组合使用，重叠范围只检查一次。
 
-比较期间持有工作区锁，读取当前文件内容以检测变化，默认只保留内容哈希。显式传入 `--contents` 可查看正文差异。JSON 返回会话 ID、快照阶段、会话排除规则和 `changes`。加上 `--exit-code` 后，有差异返回 3，无差异返回 0，读取或检查失败返回 1。
+比较期间持有工作区锁。默认以最多 1 MiB 的读取块计算当前文件的内容哈希。显式传入 `--contents` 可查看正文差异，此模式会保留当前文件内容。JSON 返回会话 ID、快照阶段、会话排除规则和 `changes`。加上 `--exit-code` 后，有差异返回 3，无差异返回 0，读取或检查失败返回 1。
 
 ### 从快照提取单个文件
 
@@ -666,6 +667,7 @@ max_history = 30
 - [x] 基于清单的历史查询、按需读取差异正文与去重校验
 - [x] 跨会话和阶段比较保存的快照
 - [x] 工作区与快照比较、按路径检查和 CI 差异退出码
+- [x] 按目录检查工作区差异并分块计算文件哈希
 - [x] 从指定会话和阶段提取单个文件的原始字节
 - [x] 会话决策审计日志、Python/Node.js Hook 事件与 JSON 查询
 - [x] 审计归档日志保留策略、清理预览与快照关联保护

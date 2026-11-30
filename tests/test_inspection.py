@@ -167,6 +167,32 @@ class Inspection(unittest.TestCase):
         self.assertEqual(over_budget.exit_code, 1, over_budget.output)
         self.assertIn('budget exceeded', over_budget.output)
 
+    def test_drift_directory_scope_combines_with_exact_paths_and_exclusions(self):
+        config = Path('.agentguard/config.toml')
+        config.write_text('[snapshots]\nexclude = ["src/cache"]\n')
+        for directory in ('src/nested', 'src/cache', 'src-extra'):
+            Path(directory).mkdir(parents=True)
+        for path in ('src/nested/old', 'src/cache/ignore', 'src-extra/skip', 'exact'):
+            Path(path).write_text('before')
+        self.run_script('pass')
+        Path('src/nested/old').unlink()
+        Path('src/nested/new').write_text('added')
+        for path in ('src/cache/ignore', 'src-extra/skip', 'exact'):
+            Path(path).write_text('changed')
+
+        original_iterdir = Path.iterdir
+
+        def iterdir(path):
+            self.assertNotIn(path.name, {'src-extra', 'cache'})
+            return original_iterdir(path)
+
+        with patch.object(Path, 'iterdir', iterdir):
+            result = self.runner.invoke(main, ['drift', '--under', 'src', '--under', 'src/nested',
+                                               '--path', 'exact', '--json'])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual([(row['path'], row['change']) for row in json.loads(result.output)['changes']],
+                         [('exact', 'modified'), ('src/nested/new', 'added'), ('src/nested/old', 'deleted')])
+
     def test_show_emits_exact_bytes_from_selected_session(self):
         Path('asset').write_bytes(b'original')
         Path('other').write_bytes(b'unrelated object')

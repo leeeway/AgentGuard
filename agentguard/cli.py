@@ -385,14 +385,15 @@ def compare_command(from_session, to_session, from_snapshot, to_snapshot, as_jso
 @click.option('--json', 'as_json', is_flag=True, help='Emit the baseline and workspace changes as JSON.')
 @click.option('--contents', is_flag=True, help='Show text contents, which may include secrets.')
 @click.option('--path', 'paths', multiple=True, help='Check only this exact workspace-relative path; repeatable.')
+@click.option('--under', 'subtrees', multiple=True, metavar='DIR', help='Check this workspace-relative directory and descendants; repeatable.')
 @click.option('--exit-code', is_flag=True, help='Exit with status 3 when differences are found.')
-def drift_command(session, snapshot, as_json, contents, paths, exit_code):
+def drift_command(session, snapshot, as_json, contents, paths, subtrees, exit_code):
     """Compare current workspace files with a saved snapshot."""
     root = Path.cwd()
     settings = core.config(root)
     with workspace_lock(core.store(root)):
         record = core.load_session_manifest(root, session)
-        report = inspection.drift_report(root, record, snapshot, settings, contents=contents, paths=paths)
+        report = inspection.drift_report(root, record, snapshot, settings, contents=contents, paths=paths, subtrees=subtrees)
     _emit_diff(report, as_json, contents)
     if exit_code and report['changes']:
         raise click.exceptions.Exit(3)

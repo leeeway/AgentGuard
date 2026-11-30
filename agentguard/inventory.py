@@ -4,29 +4,30 @@ from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 
 
-def entries(root, excludes=(), *, paths=None):
+def entries(root, excludes=(), *, paths=None, subtrees=()):
     selected = None
     parents = set()
-    if paths is not None:
-        selected = set()
-        for name in paths:
-            selected.add(name)
+    subtrees = set(subtrees)
+    if paths is not None or subtrees:
+        selected = set(paths or ()) | subtrees
+        for name in selected:
             parents.update(parent.as_posix() for parent in PurePosixPath(name).parents)
         if not selected:
             return
         selected.update(parents)
 
-    def visit(directory):
+    def visit(directory, in_subtree=False):
         for path in sorted(directory.iterdir()):
             name = path.relative_to(root).as_posix()
-            if selected is not None and name not in selected:
+            if selected is not None and not in_subtree and name not in selected:
                 continue
             if path.name in ('.git', '.agentguard') or any(fnmatchcase(name, pattern) for pattern in excludes):
                 continue
             info = path.lstat()
             yield path, info
-            if stat.S_ISDIR(info.st_mode) and (selected is None or name in parents):
-                yield from visit(path)
+            child_in_subtree = in_subtree or name in subtrees
+            if stat.S_ISDIR(info.st_mode) and (selected is None or child_in_subtree or name in parents):
+                yield from visit(path, child_in_subtree)
     yield from visit(root)
 
 

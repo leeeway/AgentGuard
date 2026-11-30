@@ -1,3 +1,4 @@
+import io
 import json
 from pathlib import Path
 import sys
@@ -5,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from click.testing import CliRunner
-from agentguard import core
+from agentguard import core, objects
 from agentguard.cli import main
 
 
@@ -56,6 +57,28 @@ class SnapshotBudget(unittest.TestCase):
         self.assertEqual(self.runner.invoke(main, ['snapshot-plan']).exit_code, 3)
         with self.assertRaisesRegex(ValueError, 'budget exceeded'):
             core.capture(Path.cwd(), core.config(Path.cwd()))
+
+    def test_digest_capture_hashes_large_files_with_bounded_reads(self):
+        data = b'file content' * 200_000
+        Path('a').touch()
+        stream = io.BytesIO(data)
+        with patch('agentguard.core.open', return_value=stream, create=True), patch.object(stream, 'read', wraps=stream.read) as read:
+            result = core.capture(Path.cwd(), contents=False)
+        self.assertEqual(result['a']['object'], objects.digest(data))
+        self.assertNotIn('data', result['a'])
+        self.assertGreaterEqual(read.call_count, 3)
+        for call in read.call_args_list:
+            self.assertGreater(call.args[0], 0)
+            self.assertLessEqual(call.args[0], 1024 * 1024)
+
+    def test_digest_capture_rejects_growth_past_the_budget(self):
+        Path('a').write_bytes(b'123')
+        settings = {'snapshots': {'max_total_bytes': 3}}
+        stream = io.BytesIO(b'123 grew after inventory')
+        with patch('agentguard.core.open', return_value=stream, create=True), patch.object(stream, 'read', wraps=stream.read) as read:
+            with self.assertRaisesRegex(ValueError, 'Snapshot byte budget exceeded at "a"'):
+                core.capture(Path.cwd(), settings, contents=False)
+        read.assert_called_once_with(4)
 
     def test_recover_incomplete_snapshot_after_post_run_limit(self):
         self.limits('max_total_bytes = 4\nexclude = ["cache"]')

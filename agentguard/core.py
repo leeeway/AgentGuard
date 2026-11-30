@@ -95,12 +95,12 @@ def dangerous(command, settings):
     return bool(evaluate(command, settings)['matched_rules'])
 
 
-def capture(root, settings=None, *, paths=None, contents=True):
+def capture(root, settings=None, *, paths=None, subtrees=(), contents=True):
     """Read live entries, keeping file bytes or only their content digests."""
     limits = (settings or {}).get('snapshots', {})
     result = {}
     total = 0
-    for path, info in inventory.entries(root, limits.get('exclude', []), paths=paths):
+    for path, info in inventory.entries(root, limits.get('exclude', []), paths=paths, subtrees=subtrees):
         key = path.relative_to(root).as_posix()
         mode = stat.S_IMODE(info.st_mode)
         if stat.S_ISLNK(info.st_mode):
@@ -117,16 +117,19 @@ def capture(root, settings=None, *, paths=None, contents=True):
             if cap is not None and info.st_size > cap:
                 raise ValueError(f'Snapshot byte budget exceeded at {json.dumps(key)}')
             # Bound the read too, in case a file grows after lstat.
-            with open(path, 'rb', opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW)) as stream:
-                content = stream.read(cap + 1) if cap is not None else stream.read()
-            if cap is not None and len(content) > cap:
-                raise ValueError(f'Snapshot byte budget exceeded at {json.dumps(key)}')
-            total += len(content)
             entry = {'kind': 'file', 'mode': mode}
+            read_limit = None if cap is None else cap + 1
+            with open(path, 'rb', opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW)) as stream:
+                if contents:
+                    content = stream.read() if read_limit is None else stream.read(read_limit)
+                    size = len(content)
+                else:
+                    entry['object'], size = objects.digest_stream(stream, max_bytes=read_limit)
+            if cap is not None and size > cap:
+                raise ValueError(f'Snapshot byte budget exceeded at {json.dumps(key)}')
+            total += size
             if contents:
                 entry['data'] = base64.b64encode(content).decode('ascii')
-            else:
-                entry['object'] = objects.digest(content)
             result[key] = entry
         else:
             raise ValueError(f'Unsupported special file: {json.dumps(key)}')

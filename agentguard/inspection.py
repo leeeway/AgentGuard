@@ -92,17 +92,19 @@ def compare_report(source, target, *, from_snapshot, to_snapshot, root, contents
     }
 
 
-def drift_report(root, record, snapshot, settings, *, contents=False, paths=()):
+def drift_report(root, record, snapshot, settings, *, contents=False, paths=(), subtrees=()):
     before = _snapshot_manifest(record, snapshot)
-    for path in paths:
+    for path in (*paths, *subtrees):
         if not validation.valid_snapshot_path(path):
             raise ValueError('Expected an exact workspace-relative path: ' + json.dumps(path))
+    selected = set(paths) | set(subtrees)
     excludes = record.get('snapshot_excludes', [])
     limits = dict(settings.get('snapshots', {}), exclude=excludes)
-    current = core.capture(root, {'snapshots': limits}, paths=paths or None, contents=contents)
-    if paths:
-        before = {path: before[path] for path in paths if path in before}
-        current = {path: current[path] for path in paths if path in current}
+    current = core.capture(root, {'snapshots': limits}, paths=paths or None, subtrees=subtrees, contents=contents)
+    if selected:
+        prefixes = tuple(path + '/' for path in subtrees)
+        before = {path: entry for path, entry in before.items() if path in selected or path.startswith(prefixes)}
+        current = {path: entry for path, entry in current.items() if path in selected or path.startswith(prefixes)}
     return {
         'session': record['id'], 'snapshot': snapshot, 'snapshot_excludes': excludes,
         'changes': _comparison_rows(before, current, contents, (), root),

@@ -25,6 +25,21 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def digest_stream(stream, *, max_bytes=None):
+    """Return the digest and size of a stream or its bounded prefix."""
+    checksum = hashlib.sha256()
+    size = 0
+    chunk_size = 1024 * 1024
+    while max_bytes is None or size < max_bytes:
+        read_size = chunk_size if max_bytes is None else min(chunk_size, max_bytes - size)
+        chunk = stream.read(read_size)
+        if not chunk:
+            break
+        checksum.update(chunk)
+        size += len(chunk)
+    return checksum.hexdigest(), size
+
+
 def object_path(folder, name):
     if not isinstance(name, str) or not re.fullmatch(r'[0-9a-f]{64}', name):
         raise ValueError('Invalid snapshot object identifier')
@@ -124,11 +139,9 @@ def check_references(root, manifests, *, verify=False):
     for name in sorted(names):
         path = object_path(folder, name)
         if verify:
-            checksum = hashlib.sha256()
             with path.open('rb') as stream:
-                for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-                    checksum.update(chunk)
-            if checksum.hexdigest() != name:
+                checksum, _ = digest_stream(stream)
+            if checksum != name:
                 raise ValueError('Snapshot object checksum mismatch: ' + name)
     return names
 
