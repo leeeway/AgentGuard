@@ -14,6 +14,7 @@ from . import core, runtime, inspection, objects, inventory, diagnostics, proces
 from .locking import workspace_lock
 
 SNAPSHOT_CHOICES = ('before', 'before-verification', 'after')
+PHASE_CHOICES = ('session', 'agent', 'verification')
 
 
 class GuardGroup(click.Group):
@@ -327,27 +328,33 @@ def status():
 @main.command('history')
 @click.option('--json', 'as_json', is_flag=True, help='Emit machine-readable session metadata.')
 @click.option('--limit', type=click.IntRange(min=1), default=20, show_default=True)
-def history_command(as_json, limit):
+@click.option('--phase', type=click.Choice(PHASE_CHOICES), help='Only show sessions with changes in this phase.')
+@click.option('--path', 'paths', multiple=True, help='Match changes to this exact workspace-relative path; repeatable.')
+@click.option('--under', 'subtrees', multiple=True, metavar='DIR', help='Match changes in this directory or its descendants; repeatable.')
+def history_command(as_json, limit, phase, paths, subtrees):
     """List recorded sessions, newest first, including undone sessions."""
     root = Path.cwd()
     core.config(root)
     history = core.records(root, contents=False)
-    rows = [inspection.summary(r) for r in islice(reversed(history), limit)]
+    matches = inspection.history_rows(reversed(history), phase=phase, paths=paths, subtrees=subtrees)
+    rows = list(islice(matches, limit))
     if as_json:
         click.echo(json.dumps(rows, ensure_ascii=False))
         return
     if not rows:
-        click.echo('No recorded sessions.')
+        click.echo('No matching sessions.' if phase or paths or subtrees else 'No recorded sessions.')
     for row in rows:
         code = row['exit_code'] if row['exit_code'] is not None else 'unknown'
         changed = row['changed_paths'] if row['changed_paths'] is not None else 'unknown'
         recovered = '  recovered' if row['recovered_at'] else ''
         click.echo(f"{row['id']}  {row['state']}  exit={code}  changed={changed}  recovery={row['automatic_rollback']}  verification={row['verification']['state']}  profile={row['profile'] or '-'}  pinned={row['pinned']}{recovered}")
+        if 'matched_paths' in row:
+            click.echo(f"  {row['matched_phase']}: " + json.dumps(row['matched_paths'], ensure_ascii=False))
 
 
 @main.command('diff')
 @click.option('--session', help='Exact session ID from history; defaults to the latest session.')
-@click.option('--phase', type=click.Choice(['session', 'agent', 'verification']), default='session',
+@click.option('--phase', type=click.Choice(PHASE_CHOICES), default='session',
               help='Limit the diff to the agent or verification phase when a checkpoint is available.')
 @click.option('--json', 'as_json', is_flag=True, help='Emit the selected comparison as JSON.')
 @click.option('--contents', is_flag=True, help='Show text contents, which may include secrets.')

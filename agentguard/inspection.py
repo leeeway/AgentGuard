@@ -38,6 +38,26 @@ def summary(record):
     }
 
 
+def history_rows(history, *, phase=None, paths=(), subtrees=()):
+    if phase is None and not (paths or subtrees):
+        yield from map(summary, history)
+        return
+
+    phase = phase or 'session'
+    matches = _path_filter(paths, subtrees)
+    for record in history:
+        try:
+            before, after = _phase_manifests(record, phase)
+        except ValueError:
+            continue
+        matched = [path for path in core.changes(before, after) if matches(path)]
+        if matched:
+            row = summary(record)
+            row['matched_phase'] = phase
+            row['matched_paths'] = matched
+            yield row
+
+
 def select(history, session=None):
     if session is not None:
         matches = [record for record in history if record['id'] == session]
@@ -66,7 +86,7 @@ def snapshot_file(root, session, snapshot, path):
     return _file_bytes(root, entry)
 
 
-def diff_report(record, contents=False, paths=(), *, root=None, phase='session'):
+def _phase_manifests(record, phase):
     if phase != 'session' and 'before_verification' not in record:
         raise ValueError('No verification checkpoint available for this session.')
     if phase != 'agent' and 'after' not in record:
@@ -75,7 +95,11 @@ def diff_report(record, contents=False, paths=(), *, root=None, phase='session')
         raise ValueError('Verification diff is unavailable after recovery. Use the session diff.')
     start = 'before_verification' if phase == 'verification' else 'before'
     end = 'before_verification' if phase == 'agent' else 'after'
-    before, after = record[start], record[end]
+    return record[start], record[end]
+
+
+def diff_report(record, contents=False, paths=(), *, root=None, phase='session'):
+    before, after = _phase_manifests(record, phase)
     rows = _change_rows(before, after, core.changes(before, after), contents, paths, root)
     return {'session': record['id'], 'phase': phase, 'changes': rows}
 
@@ -92,19 +116,24 @@ def compare_report(source, target, *, from_snapshot, to_snapshot, root, contents
     }
 
 
-def drift_report(root, record, snapshot, settings, *, contents=False, paths=(), subtrees=()):
-    before = _snapshot_manifest(record, snapshot)
+def _path_filter(paths, subtrees):
     for path in (*paths, *subtrees):
         if not validation.valid_snapshot_path(path):
             raise ValueError('Expected an exact workspace-relative path: ' + json.dumps(path))
     selected = set(paths) | set(subtrees)
+    prefixes = tuple(path + '/' for path in subtrees)
+    return lambda path: not selected or path in selected or path.startswith(prefixes)
+
+
+def drift_report(root, record, snapshot, settings, *, contents=False, paths=(), subtrees=()):
+    before = _snapshot_manifest(record, snapshot)
+    matches = _path_filter(paths, subtrees)
     excludes = record.get('snapshot_excludes', [])
     limits = dict(settings.get('snapshots', {}), exclude=excludes)
     current = core.capture(root, {'snapshots': limits}, paths=paths or None, subtrees=subtrees, contents=contents)
-    if selected:
-        prefixes = tuple(path + '/' for path in subtrees)
-        before = {path: entry for path, entry in before.items() if path in selected or path.startswith(prefixes)}
-        current = {path: entry for path, entry in current.items() if path in selected or path.startswith(prefixes)}
+    if paths or subtrees:
+        before = {path: entry for path, entry in before.items() if matches(path)}
+        current = {path: entry for path, entry in current.items() if matches(path)}
     return {
         'session': record['id'], 'snapshot': snapshot, 'snapshot_excludes': excludes,
         'changes': _comparison_rows(before, current, contents, (), root),

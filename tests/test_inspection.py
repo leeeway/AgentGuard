@@ -36,6 +36,30 @@ class Inspection(unittest.TestCase):
         self.runner.invoke(main, ['undo'])
         self.assertEqual(json.loads(self.runner.invoke(main, ['history', '--json']).output)[0]['state'], 'undone')
 
+    def test_history_filters_before_limit_and_keeps_undone_sessions(self):
+        Path('src/nested').mkdir(parents=True)
+        self.run_script("from pathlib import Path; Path('src/nested/a').touch(); Path('exact').touch()")
+        first = core.load_session_manifest(Path.cwd())['id']
+        undone = self.runner.invoke(main, ['undo'])
+        self.assertEqual(undone.exit_code, 0, undone.output)
+        self.run_script("from pathlib import Path; Path('src-extra').mkdir(); Path('src-extra/a').touch()")
+
+        with patch.object(objects, 'read', side_effect=AssertionError('Unexpected object read')):
+            result = self.runner.invoke(main, ['history', '--json', '--limit', '1', '--path', 'exact',
+                                               '--under', 'src', '--under', 'src/nested'])
+        self.assertEqual(result.exit_code, 0, result.output)
+        [row] = json.loads(result.output)
+        self.assertEqual(row['id'], first)
+        self.assertEqual(row['state'], 'undone')
+        self.assertEqual(row['matched_paths'], ['exact', 'src/nested/a'])
+        self.assertEqual(row['matched_phase'], 'session')
+        exact_dir = self.runner.invoke(main, ['history', '--json', '--path', 'src'])
+        self.assertEqual(exact_dir.exit_code, 0, exact_dir.output)
+        self.assertEqual(json.loads(exact_dir.output), [])
+        invalid = self.runner.invoke(main, ['history', '--under', '../src'])
+        self.assertEqual(invalid.exit_code, 1, invalid.output)
+        self.assertIn('workspace-relative path', invalid.output)
+
     def test_diff_contents_are_opt_in_and_use_recorded_data(self):
         Path('a').write_text('before\n')
         self.run_script("from pathlib import Path; Path('a').write_text('SECRET_AFTER\\n')")

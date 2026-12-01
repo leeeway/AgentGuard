@@ -95,6 +95,16 @@ Path('artifact').touch()
 
         row = json.loads(self.runner.invoke(main, ['history', '--json']).output)[0]
         self.assertTrue(row['verification_checkpoint'])
+        net = self.runner.invoke(main, ['history', '--json', '--path', 'source'])
+        self.assertEqual(net.exit_code, 0, net.output)
+        self.assertEqual(json.loads(net.output), [])
+        for label in ('agent', 'verification'):
+            match = self.runner.invoke(main, ['history', '--json', '--path', 'source', '--phase', label])
+            self.assertEqual(match.exit_code, 0, match.output)
+            [matched] = json.loads(match.output)
+            self.assertEqual(matched['id'], row['id'])
+            self.assertEqual(matched['matched_phase'], label)
+            self.assertEqual(matched['matched_paths'], ['source'])
         result = self.runner.invoke(main, ['diff', '--phase', 'verification', '--json', '--path', 'source'])
         stage = json.loads(result.output)
         self.assertEqual(stage['session'], row['id'])
@@ -145,6 +155,9 @@ Path('artifact').touch()
         self.assertEqual(recovered.exit_code, 0, recovered.output)
         self.assertIn('unavailable after recovery',
                       self.runner.invoke(main, ['diff', '--phase', 'verification']).output)
+        filtered = self.runner.invoke(main, ['history', '--json', '--phase', 'verification'])
+        self.assertEqual(filtered.exit_code, 0, filtered.output)
+        self.assertEqual(json.loads(filtered.output), [])
 
     def test_missing_validator_is_failure_and_can_recover(self):
         result = self.execute(['/nonexistent/agentguard-validator'], rollback=True)
