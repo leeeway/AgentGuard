@@ -69,7 +69,7 @@ def select(history, session=None):
     return history[-1]
 
 
-def _snapshot_manifest(record, snapshot):
+def snapshot_manifest(record, snapshot):
     field = snapshot.replace('-', '_')
     if field not in record:
         raise ValueError(f"The {snapshot} snapshot is unavailable for session {record['id']}.")
@@ -78,12 +78,12 @@ def _snapshot_manifest(record, snapshot):
 
 def snapshot_file(root, session, snapshot, path):
     record = core.load_session_manifest(root, session)
-    entry = _snapshot_manifest(record, snapshot).get(path)
+    entry = snapshot_manifest(record, snapshot).get(path)
     if entry is None:
         raise ValueError('File is absent from the selected snapshot: ' + json.dumps(path))
     if entry['kind'] != 'file':
         raise ValueError('Snapshot entry is not a regular file: ' + json.dumps(path))
-    return _file_bytes(root, entry)
+    return objects.file_bytes(root, entry)
 
 
 def _phase_manifests(record, phase):
@@ -105,8 +105,8 @@ def diff_report(record, contents=False, paths=(), *, root=None, phase='session')
 
 
 def compare_report(source, target, *, from_snapshot, to_snapshot, root, contents=False, paths=()):
-    before = _snapshot_manifest(source, from_snapshot)
-    after = _snapshot_manifest(target, to_snapshot)
+    before = snapshot_manifest(source, from_snapshot)
+    after = snapshot_manifest(target, to_snapshot)
     return {
         'from': {'session': source['id'], 'snapshot': from_snapshot,
                  'snapshot_excludes': source.get('snapshot_excludes', [])},
@@ -126,7 +126,7 @@ def _path_filter(paths, subtrees):
 
 
 def drift_report(root, record, snapshot, settings, *, contents=False, paths=(), subtrees=()):
-    before = _snapshot_manifest(record, snapshot)
+    before = snapshot_manifest(record, snapshot)
     matches = _path_filter(paths, subtrees)
     excludes = record.get('snapshot_excludes', [])
     limits = dict(settings.get('snapshots', {}), exclude=excludes)
@@ -185,14 +185,8 @@ def _metadata(entry, contents):
     return {'kind': 'link', 'target': entry['target']} if contents else {'kind': 'link'}
 
 
-def _file_bytes(root, entry):
-    if 'data' in entry:
-        return base64.b64decode(entry['data'], validate=True)
-    return objects.read(root, entry['object'])
-
-
 def _text_patch(path, old, new, root):
-    data = [_file_bytes(root, entry) if entry is not None else b'' for entry in (old, new)]
+    data = [objects.file_bytes(root, entry) if entry is not None else b'' for entry in (old, new)]
     try:
         texts = [content.decode('utf-8') for content in data]
     except UnicodeError:

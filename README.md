@@ -332,6 +332,17 @@ agentguard show --session <完整会话ID> -- src/main.py
 
 `show` 默认从最新会话的结束快照提取文件，可指定完整会话 ID 和快照阶段。路径必须精确匹配快照中的相对路径，且对应常规文件。输出是原始字节，保留二进制内容和换行。命令只读取所选会话及文件，通过校验后才输出，适合工作区已有后续编辑或该会话已撤销的情况。中断会话中已保存的起始快照和验证前检查点同样可用。
 
+### 导出快照归档
+
+```bash
+agentguard export /tmp/agentguard-session.tar
+agentguard export /tmp/agentguard-src.tar --snapshot before-verification --under src
+```
+
+`export` 默认导出最新会话的结束快照。可通过 `--session` 指定完整会话 ID，通过 `--snapshot` 选择 `before`、`before-verification` 或 `after`。可重复用 `--under` 选择快照内的目录，归档同时保留其父目录和相对路径。
+
+tar 保留快照内的文件内容、空目录、普通权限位和符号链接。命令在校验文件内容并完成归档后才发布仅所有者可读写的目标文件，拒绝覆盖已有路径。目标目录需要支持硬链接。导出从快照读取，适合在其他目录检查会话结果。
+
 ### 快照排除规则
 
 在现有 `[snapshots]` 配置表中添加：
@@ -674,6 +685,7 @@ max_history = 30
 - [x] 工作区与快照比较、按路径检查和 CI 差异退出码
 - [x] 按目录检查工作区差异并分块计算文件哈希
 - [x] 从指定会话和阶段提取单个文件的原始字节
+- [x] 导出整份快照或选定子树为 tar 归档
 - [x] 会话决策审计日志、Python/Node.js Hook 事件与 JSON 查询
 - [x] 审计归档日志保留策略、清理预览与快照关联保护
 - [ ] 更广泛进程事件覆盖

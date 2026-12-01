@@ -10,7 +10,7 @@ import uuid
 
 import click
 
-from . import core, runtime, inspection, objects, inventory, diagnostics, processes, audit, privacy, profiles, retention
+from . import archives, core, runtime, inspection, objects, inventory, diagnostics, processes, audit, privacy, profiles, retention
 from .locking import workspace_lock
 
 SNAPSHOT_CHOICES = ('before', 'before-verification', 'after')
@@ -422,6 +422,22 @@ def show_command(session, snapshot, path):
     """Write the exact bytes of one recorded regular file to stdout."""
     data = inspection.snapshot_file(Path.cwd(), session, snapshot, path)
     click.echo(data, nl=False)
+
+
+@main.command('export')
+@click.argument('destination', type=click.Path(dir_okay=False, path_type=Path))
+@click.option('--session', help='Full session ID; defaults to the latest recorded session.')
+@click.option('--snapshot', type=click.Choice(SNAPSHOT_CHOICES), default='after', show_default=True)
+@click.option('--under', 'directories', multiple=True, metavar='DIR', help='Export this recorded directory and its descendants; repeatable.')
+def export_command(destination, session, snapshot, directories):
+    """Export a saved snapshot as a tar archive."""
+    root = Path.cwd()
+    core.config(root)
+    with workspace_lock(core.store(root)):
+        record = core.load_session_manifest(root, session)
+        manifest = inspection.snapshot_manifest(record, snapshot)
+        count = archives.export_snapshot(root, manifest, destination, directories=directories)
+    click.echo(f'Exported {count} snapshot entries to ' + json.dumps(str(destination), ensure_ascii=False))
 
 
 @main.command('storage')

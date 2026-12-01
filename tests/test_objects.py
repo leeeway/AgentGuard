@@ -2,6 +2,7 @@ import base64
 import json
 from pathlib import Path
 import sys
+import tarfile
 import unittest
 from unittest.mock import patch
 
@@ -54,6 +55,10 @@ class ObjectStore(unittest.TestCase):
         extracted = self.runner.invoke(main, ['show', '--snapshot', 'before', 'a'])
         self.assertEqual(extracted.exit_code, 0, extracted.output)
         self.assertEqual(extracted.stdout_bytes, b'legacy')
+        exported = self.runner.invoke(main, ['export', '--snapshot', 'before', 'legacy.tar'])
+        self.assertEqual(exported.exit_code, 0, exported.output)
+        with tarfile.open('legacy.tar') as archive, archive.extractfile('a') as saved:
+            self.assertEqual(saved.read(), b'legacy')
         diff = self.runner.invoke(main, ['diff', '--contents'])
         self.assertEqual(diff.exit_code, 0, diff.output)
         self.assertIn('-legacy', diff.output)

@@ -56,6 +56,12 @@ def read(root, name):
     return data
 
 
+def file_bytes(root, entry):
+    if 'data' in entry:
+        return base64.b64decode(entry['data'], validate=True)
+    return read(root, entry['object'])
+
+
 def write(root, data):
     name = digest(data)
     folder = directory(root)

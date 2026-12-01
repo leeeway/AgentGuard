@@ -1,7 +1,10 @@
 import base64
 import json
+import os
 from pathlib import Path
+import stat
 import sys
+import tarfile
 import unittest
 from unittest.mock import patch
 
@@ -236,6 +239,63 @@ class Inspection(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(result.stdout_bytes, b'original')
         self.assertEqual(Path('asset').read_bytes(), b'later edit')
+
+    def test_export_archives_saved_subtree_with_binary_modes_and_links(self):
+        Path('src/nested/empty').mkdir(parents=True)
+        Path('src/nested/asset').write_bytes(b'\x00\xff\r\n')
+        Path('src/nested/asset').chmod(0o751)
+        Path('src/nested/link').symlink_to('asset')
+        Path('src/other').touch()
+        self.run_script('pass')
+        Path('src/nested/asset').write_bytes(b'live edit')
+        result = self.runner.invoke(main, ['export', 'snapshot.tar', '--under', 'src/nested',
+                                           '--under', 'src/nested/empty'])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(stat.S_IMODE(Path('snapshot.tar').stat().st_mode), 0o600)
+        with tarfile.open('snapshot.tar') as archive:
+            self.assertEqual(archive.getnames(), [
+                'src', 'src/nested', 'src/nested/asset', 'src/nested/empty', 'src/nested/link',
+            ])
+            self.assertTrue(archive.getmember('src/nested/empty').isdir())
+            self.assertEqual(archive.getmember('src/nested/asset').mode, 0o751)
+            self.assertEqual(archive.getmember('src/nested/link').linkname, 'asset')
+            with archive.extractfile('src/nested/asset') as saved:
+                self.assertEqual(saved.read(), b'\x00\xff\r\n')
+        self.assertEqual(Path('src/nested/asset').read_bytes(), b'live edit')
+        self.assertFalse(list(Path('.').glob('.agentguard-export-*')))
+
+    def test_export_never_publishes_a_partial_archive_or_replaces_existing_file(self):
+        Path('a').write_bytes(b'healthy')
+        Path('z').write_bytes(b'recorded')
+        self.run_script('pass')
+        destination = Path('snapshot.tar')
+        destination.write_bytes(b'existing')
+        result = self.runner.invoke(main, ['export', str(destination)])
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertIn('destination already exists', result.output)
+        self.assertEqual(destination.read_bytes(), b'existing')
+
+        result = self.runner.invoke(main, ['export', 'bad-scope.tar', '--under', 'a'])
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertFalse(Path('bad-scope.tar').exists())
+
+        link = os.link
+
+        def occupy_destination(source, target):
+            Path(target).write_bytes(b'created during export')
+            link(source, target)
+
+        with patch('agentguard.archives.os.link', side_effect=occupy_destination):
+            result = self.runner.invoke(main, ['export', 'raced.tar'])
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertEqual(Path('raced.tar').read_bytes(), b'created during export')
+
+        (objects.directory(Path.cwd()) / objects.digest(b'recorded')).write_bytes(b'corrupt')
+        result = self.runner.invoke(main, ['export', 'missing.tar'])
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertIn('checksum mismatch', result.output)
+        self.assertFalse(Path('missing.tar').exists())
+        self.assertFalse(list(Path('.').glob('.agentguard-export-*')))
 
     def test_show_requires_a_recorded_regular_file_and_valid_session_id(self):
         Path('link').symlink_to('target')
