@@ -1,4 +1,4 @@
-"""Export validated snapshot entries as standalone tar archives."""
+"""Export and verify tar archives against validated snapshot manifests."""
 from contextlib import nullcontext
 import gzip
 import hashlib
@@ -9,8 +9,15 @@ from pathlib import Path, PurePosixPath
 import stat
 import tarfile
 from tempfile import NamedTemporaryFile
+import zlib
 
 from . import objects
+
+MEMBER_TYPES = {
+    'file': (tarfile.REGTYPE, tarfile.AREGTYPE),
+    'dir': (tarfile.DIRTYPE,),
+    'link': (tarfile.SYMTYPE,),
+}
 
 
 def export_snapshot(root, entries, destination, *, compress=False):
@@ -68,9 +75,87 @@ def describe_entries(root, entries):
     return {'entry_count': len(rows), 'file_bytes': total_bytes, 'entries': rows}
 
 
+def verify_export(root, entries, source):
+    if not source.is_file():
+        raise ValueError('Archive source must be a regular file.')
+    issues = []
+    seen = set()
+    archive_entries = 0
+    try:
+        with source.open('rb') as raw:
+            reader = gzip.GzipFile(fileobj=raw) if raw.peek(2)[:2] == b'\x1f\x8b' else nullcontext(raw)
+            with reader as stream, tarfile.open(fileobj=stream, mode='r:', tarinfo=_StrictTarInfo) as archive:
+                for member in archive:
+                    archive_entries += 1
+                    if member.size < 0:
+                        raise ValueError('Archive member has a negative size.')
+                    path = member.name
+                    if path in seen:
+                        issues.append({'path': path, 'reason': 'duplicate'})
+                        continue
+                    seen.add(path)
+                    if path not in entries:
+                        issues.append({'path': path, 'reason': 'unexpected'})
+                        continue
+                    for reason in _member_issues(archive, root, member, entries[path]):
+                        issues.append({'path': path, 'reason': reason})
+                _verify_end(stream)
+    except (tarfile.TarError, gzip.BadGzipFile, EOFError, zlib.error) as exc:
+        raise ValueError(f'Could not read archive: {exc}') from exc
+    issues.extend({'path': path, 'reason': 'missing'} for path in sorted(entries.keys() - seen))
+    return {'matches': not issues, 'expected_entries': len(entries), 'archive_entries': archive_entries, 'issues': issues}
+
+
+def _member_issues(archive, root, member, entry):
+    kind = entry['kind']
+    if member.type not in MEMBER_TYPES[kind] or member.sparse is not None:
+        yield 'type'
+        return
+    if member.mode != _archive_mode(entry):
+        yield 'mode'
+    if kind == 'file':
+        expected = objects.digest(objects.file_bytes(root, entry)) if 'data' in entry else entry['object']
+        with archive.extractfile(member) as file:
+            actual, _ = objects.digest_stream(file)
+        if actual != expected:
+            yield 'content'
+    else:
+        if member.size:
+            yield 'size'
+        if kind == 'link' and member.linkname != entry['target']:
+            yield 'link-target'
+
+
+class _StrictTarInfo(tarfile.TarInfo):
+    @classmethod
+    def frombuf(cls, buf, encoding, errors):
+        # TarFile can otherwise treat an invalid header after a member as EOF.
+        try:
+            return super().frombuf(buf, encoding, errors)
+        except tarfile.EOFHeaderError:
+            raise
+        except tarfile.HeaderError as exc:
+            raise tarfile.ReadError(str(exc)) from exc
+
+
+def _verify_end(stream):
+    # The strict parser has consumed the first zero block.
+    trailing_bytes = 0
+    for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+        if chunk.count(0) != len(chunk):
+            raise ValueError('Archive has invalid data after its last member.')
+        trailing_bytes += len(chunk)
+    if trailing_bytes < tarfile.BLOCKSIZE or trailing_bytes % tarfile.BLOCKSIZE:
+        raise ValueError('Archive end marker is missing or incomplete.')
+
+
+def _archive_mode(entry):
+    return entry.get('mode', 0o777) & 0o777
+
+
 def _add_entry(archive, root, path, entry):
     member = tarfile.TarInfo(path)
-    member.mode = entry.get('mode', 0o777) & 0o777
+    member.mode = _archive_mode(entry)
     if entry['kind'] == 'dir':
         member.type = tarfile.DIRTYPE
         archive.addfile(member)

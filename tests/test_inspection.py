@@ -1,4 +1,5 @@
 import base64
+import io
 import json
 import os
 from pathlib import Path
@@ -325,6 +326,72 @@ class Inspection(unittest.TestCase):
         self.assertEqual(first.read_bytes(), Path('second.tar.gz').read_bytes())
         with tarfile.open(first, mode='r:gz') as archive, archive.extractfile('asset') as saved:
             self.assertEqual(saved.read(), payload)
+        verified = self.runner.invoke(main, ['verify-export', str(first)])
+        self.assertEqual(verified.exit_code, 0, verified.output)
+
+    def test_verify_export_checks_both_formats_from_the_selected_manifest_only(self):
+        Path('src').mkdir()
+        Path('src/asset').write_bytes(b'\x00\xfforiginal')
+        Path('src/link').symlink_to('asset')
+        Path('other').touch()
+        self.run_script("from pathlib import Path; Path('src/asset').write_text('agent')")
+        root = Path.cwd()
+        session = core.load_session_manifest(root)['id']
+        scope = ['--session', session, '--snapshot', 'before', '--under', 'src']
+        for output, flags in (('bundle.tar', []), ('bundle.tar.gz', ['--gzip'])):
+            exported = self.runner.invoke(main, ['export', output, *scope, *flags])
+            self.assertEqual(exported.exit_code, 0, exported.output)
+        (objects.directory(root) / objects.digest(b'\x00\xfforiginal')).unlink()
+
+        for output in ('bundle.tar', 'bundle.tar.gz'):
+            result = self.runner.invoke(main, ['verify-export', output, '--json', *scope])
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertEqual(json.loads(result.output), {
+                'session': session, 'snapshot': 'before', 'matches': True,
+                'expected_entries': 3, 'archive_entries': 3, 'issues': [],
+            })
+        self.assertEqual(Path('src/asset').read_text(), 'agent')
+
+    def test_verify_export_reports_content_metadata_and_entry_mismatches(self):
+        Path('file').write_bytes(b'right')
+        Path('file').chmod(0o644)
+        Path('missing').touch()
+        Path('link').symlink_to('file')
+        self.run_script('pass')
+        with tarfile.open('different.tar', mode='w') as archive:
+            member = tarfile.TarInfo('file')
+            member.mode = 0o600
+            member.size = 5
+            archive.addfile(member, io.BytesIO(b'wrong'))
+            archive.addfile(member, io.BytesIO(b'right'))
+            link = tarfile.TarInfo('link')
+            link.type = tarfile.SYMTYPE
+            link.mode = 0o777
+            link.linkname = 'other'
+            archive.addfile(link)
+            archive.addfile(tarfile.TarInfo('unexpected'))
+        result = self.runner.invoke(main, ['verify-export', 'different.tar', '--json'])
+        self.assertEqual(result.exit_code, 3, result.output)
+        report = json.loads(result.output)
+        self.assertFalse(report['matches'])
+        self.assertEqual(report['archive_entries'], 4)
+        self.assertEqual([(issue['path'], issue['reason']) for issue in report['issues']], [
+            ('file', 'mode'), ('file', 'content'), ('file', 'duplicate'),
+            ('link', 'link-target'), ('unexpected', 'unexpected'), ('missing', 'missing'),
+        ])
+
+    def test_verify_export_rejects_missing_tar_end_and_truncated_gzip(self):
+        Path('asset').write_bytes(b'data')
+        self.run_script('pass')
+        for path, options, cutoff in (('short.tar', [], 1024), ('short.tar.gz', ['--gzip'], -4)):
+            with self.subTest(path=path):
+                result = self.runner.invoke(main, ['export', path, *options])
+                self.assertEqual(result.exit_code, 0, result.output)
+                archive = Path(path)
+                archive.write_bytes(archive.read_bytes()[:cutoff])
+                result = self.runner.invoke(main, ['verify-export', path])
+                self.assertEqual(result.exit_code, 1, result.output)
+                self.assertIn('Could not read archive', result.output)
 
     def test_export_never_publishes_a_partial_archive_or_replaces_existing_file(self):
         Path('a').write_bytes(b'healthy')

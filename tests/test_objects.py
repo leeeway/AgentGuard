@@ -59,6 +59,8 @@ class ObjectStore(unittest.TestCase):
         self.assertEqual(exported.exit_code, 0, exported.output)
         with tarfile.open('legacy.tar') as archive, archive.extractfile('a') as saved:
             self.assertEqual(saved.read(), b'legacy')
+        verified = self.runner.invoke(main, ['verify-export', '--snapshot', 'before', 'legacy.tar'])
+        self.assertEqual(verified.exit_code, 0, verified.output)
         diff = self.runner.invoke(main, ['diff', '--contents'])
         self.assertEqual(diff.exit_code, 0, diff.output)
         self.assertIn('-legacy', diff.output)

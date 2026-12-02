@@ -460,6 +460,31 @@ def export_command(destination, session, snapshot, directories, paths, compress,
         click.echo(f'Exported {count} snapshot entries to ' + json.dumps(str(destination), ensure_ascii=False))
 
 
+@main.command('verify-export')
+@click.argument('source', type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option('--session', help='Full session ID; defaults to the latest recorded session.')
+@click.option('--snapshot', type=click.Choice(SNAPSHOT_CHOICES), default='after', show_default=True)
+@click.option('--under', 'directories', multiple=True, metavar='DIR', help='Check this recorded directory and its descendants; repeatable.')
+@click.option('--path', 'paths', multiple=True, help='Check this exact recorded path; repeatable.')
+@click.option('--json', 'as_json', is_flag=True, help='Emit the verification report as JSON.')
+def verify_export_command(source, session, snapshot, directories, paths, as_json):
+    """Verify a tar or gzip export against a saved snapshot."""
+    root = Path.cwd()
+    record = core.load_session_manifest(root, session)
+    manifest = inspection.snapshot_manifest(record, snapshot)
+    entries = archives.select_entries(manifest, paths=paths, directories=directories)
+    report = archives.verify_export(root, entries, source)
+    if as_json:
+        click.echo(json.dumps({'session': record['id'], 'snapshot': snapshot, **report}))
+    elif report['matches']:
+        click.echo(f"Verified {report['expected_entries']} archive entries against session {record['id']}.")
+    else:
+        for issue in report['issues']:
+            click.echo(f"{issue['reason']}: " + json.dumps(issue['path'], ensure_ascii=False))
+    if not report['matches']:
+        raise click.exceptions.Exit(3)
+
+
 @main.command('storage')
 @click.option('--json', 'as_json', is_flag=True, help='Emit snapshot and object sizes as JSON.')
 def storage_command(as_json):
