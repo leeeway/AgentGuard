@@ -425,20 +425,39 @@ def show_command(session, snapshot, path):
 
 
 @main.command('export')
-@click.argument('destination', type=click.Path(dir_okay=False, path_type=Path))
+@click.argument('destination', type=click.Path(dir_okay=False, path_type=Path), required=False)
 @click.option('--session', help='Full session ID; defaults to the latest recorded session.')
 @click.option('--snapshot', type=click.Choice(SNAPSHOT_CHOICES), default='after', show_default=True)
 @click.option('--under', 'directories', multiple=True, metavar='DIR', help='Export this recorded directory and its descendants; repeatable.')
+@click.option('--path', 'paths', multiple=True, help='Export this exact recorded path; repeatable.')
 @click.option('--gzip', 'compress', is_flag=True, help='Compress the tar archive with gzip.')
-def export_command(destination, session, snapshot, directories, compress):
+@click.option('--dry-run', is_flag=True, help='List entries and file sizes without creating an archive.')
+@click.option('--json', 'as_json', is_flag=True, help='Emit archive entries and metadata as JSON.')
+def export_command(destination, session, snapshot, directories, paths, compress, dry_run, as_json):
     """Export a saved snapshot as a tar archive."""
+    if destination is None and not dry_run:
+        raise click.UsageError('DESTINATION is required unless --dry-run is used.')
     root = Path.cwd()
     core.config(root)
     with workspace_lock(core.store(root)):
         record = core.load_session_manifest(root, session)
         manifest = inspection.snapshot_manifest(record, snapshot)
-        count = archives.export_snapshot(root, manifest, destination, directories=directories, compress=compress)
-    click.echo(f'Exported {count} snapshot entries to ' + json.dumps(str(destination), ensure_ascii=False))
+        entries = archives.select_entries(manifest, paths=paths, directories=directories)
+        report = archives.describe_entries(root, entries) if dry_run or as_json else None
+        if not dry_run:
+            count = archives.export_snapshot(root, entries, destination, compress=compress)
+    if as_json:
+        click.echo(json.dumps({
+            'session': record['id'], 'snapshot': snapshot, 'dry_run': dry_run,
+            'destination': str(destination) if destination is not None else None,
+            'compression': 'gzip' if compress else 'none', **report,
+        }))
+    elif dry_run:
+        click.echo(f"Would export {report['entry_count']} snapshot entries ({report['file_bytes']} file bytes).")
+        for entry in report['entries']:
+            click.echo('  ' + json.dumps(entry['path'], ensure_ascii=False))
+    else:
+        click.echo(f'Exported {count} snapshot entries to ' + json.dumps(str(destination), ensure_ascii=False))
 
 
 @main.command('storage')

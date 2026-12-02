@@ -13,8 +13,7 @@ from tempfile import NamedTemporaryFile
 from . import objects
 
 
-def export_snapshot(root, manifest, destination, *, directories=(), compress=False):
-    paths = _archive_paths(manifest, directories)
+def export_snapshot(root, entries, destination, *, compress=False):
     if destination.exists() or destination.is_symlink():
         raise FileExistsError('Archive destination already exists: ' + json.dumps(str(destination)))
     output = NamedTemporaryFile(mode='wb', dir=destination.parent, prefix='.agentguard-export-', delete=False)
@@ -23,28 +22,50 @@ def export_snapshot(root, manifest, destination, *, directories=(), compress=Fal
         with output:
             writer = gzip.GzipFile(fileobj=output, mode='wb', filename='', mtime=0) if compress else nullcontext(output)
             with writer as stream, tarfile.open(fileobj=stream, mode='w', format=tarfile.PAX_FORMAT) as archive:
-                for path in paths:
-                    _add_entry(archive, root, path, manifest[path])
+                for path, entry in sorted(entries.items()):
+                    _add_entry(archive, root, path, entry)
             output.flush()
             os.fsync(output.fileno())
         # Publish only the finished archive and leave any existing destination alone.
         os.link(temporary, destination)
     finally:
         temporary.unlink()
-    return len(paths)
+    return len(entries)
 
 
-def _archive_paths(manifest, directories):
-    if not directories:
-        return sorted(manifest)
-    selected = set(directories)
-    ancestors = set()
+def select_entries(manifest, *, paths=(), directories=()):
+    if not (paths or directories):
+        return manifest
+    for path in paths:
+        if path not in manifest:
+            raise ValueError('Path is absent from the selected snapshot: ' + json.dumps(path))
     for path in directories:
         if manifest.get(path, {}).get('kind') != 'dir':
             raise ValueError('Directory is absent from the selected snapshot: ' + json.dumps(path))
-        ancestors.update(parent.as_posix() for parent in PurePosixPath(path).parents)
-    prefixes = tuple(path + '/' for path in selected)
-    return sorted(path for path in manifest if path in selected or path in ancestors or path.startswith(prefixes))
+    selected = set(paths) | set(directories)
+    ancestors = {parent.as_posix() for path in selected for parent in PurePosixPath(path).parents}
+    selected.update(ancestors)
+    prefixes = tuple(path + '/' for path in directories)
+    return {path: entry for path, entry in manifest.items() if path in selected or path.startswith(prefixes)}
+
+
+def describe_entries(root, entries):
+    rows = []
+    total_bytes = 0
+    sizes = {}
+    for path, entry in sorted(entries.items()):
+        size = None
+        if entry['kind'] == 'file':
+            if 'data' in entry:
+                size = len(objects.file_bytes(root, entry))
+            else:
+                name = entry['object']
+                if name not in sizes:
+                    sizes[name] = objects.object_path(objects.directory(root), name).stat().st_size
+                size = sizes[name]
+            total_bytes += size
+        rows.append({'path': path, 'kind': entry['kind'], 'size_bytes': size})
+    return {'entry_count': len(rows), 'file_bytes': total_bytes, 'entries': rows}
 
 
 def _add_entry(archive, root, path, entry):

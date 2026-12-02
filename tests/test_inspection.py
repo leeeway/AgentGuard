@@ -264,6 +264,38 @@ class Inspection(unittest.TestCase):
         self.assertEqual(Path('src/nested/asset').read_bytes(), b'live edit')
         self.assertFalse(list(Path('.').glob('.agentguard-export-*')))
 
+    def test_export_preview_matches_the_archive_and_combines_scopes(self):
+        Path('docs').mkdir()
+        Path('src').mkdir()
+        Path('docs/keep.txt').write_bytes(b'abc')
+        Path('docs/unselected.txt').write_bytes(b'secret')
+        Path('src/code.py').write_bytes(b'12345')
+        self.run_script('pass')
+        args = ['export', '--gzip', '--json', '--path', 'docs/keep.txt', '--under', 'src', '--path', 'src/code.py']
+
+        with patch.object(objects, 'read', side_effect=AssertionError('Unexpected object read')), \
+                patch('agentguard.archives.open', side_effect=AssertionError('Unexpected stream open'), create=True):
+            preview = self.runner.invoke(main, [*args, '--dry-run'])
+        self.assertEqual(preview.exit_code, 0, preview.output)
+        plan = json.loads(preview.output)
+        self.assertTrue(plan['dry_run'])
+        self.assertIsNone(plan['destination'])
+        self.assertEqual(plan['entry_count'], 4)
+        self.assertEqual(plan['file_bytes'], 8)
+        self.assertEqual(plan['entries'], [
+            {'path': 'docs', 'kind': 'dir', 'size_bytes': None},
+            {'path': 'docs/keep.txt', 'kind': 'file', 'size_bytes': 3},
+            {'path': 'src', 'kind': 'dir', 'size_bytes': None},
+            {'path': 'src/code.py', 'kind': 'file', 'size_bytes': 5},
+        ])
+        self.assertFalse(list(Path('.').glob('.agentguard-export-*')))
+
+        exported = self.runner.invoke(main, [*args, 'bundle.tar.gz'])
+        self.assertEqual(exported.exit_code, 0, exported.output)
+        self.assertEqual(json.loads(exported.output), dict(plan, dry_run=False, destination='bundle.tar.gz'))
+        with tarfile.open('bundle.tar.gz', mode='r:gz') as archive:
+            self.assertEqual(archive.getnames(), [entry['path'] for entry in plan['entries']])
+
     def test_gzip_export_reads_objects_in_chunks_and_preserves_the_archive(self):
         payload = b'\x00\xffrepeated data\n' * 100_000
         Path('asset').write_bytes(payload)
@@ -307,6 +339,10 @@ class Inspection(unittest.TestCase):
 
         result = self.runner.invoke(main, ['export', 'bad-scope.tar', '--under', 'a'])
         self.assertEqual(result.exit_code, 1, result.output)
+        self.assertFalse(Path('bad-scope.tar').exists())
+        result = self.runner.invoke(main, ['export', 'bad-scope.tar', '--path', 'missing'])
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertIn('Path is absent', result.output)
         self.assertFalse(Path('bad-scope.tar').exists())
 
         link = os.link
