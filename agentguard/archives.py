@@ -88,7 +88,7 @@ def verify_export(root, entries, source):
                 for member in archive:
                     archive_entries += 1
                     if member.size < 0:
-                        raise ValueError('Archive member has a negative size.')
+                        raise tarfile.ReadError('Archive member has a negative size.')
                     path = member.name
                     if path in seen:
                         issues.append({'path': path, 'reason': 'duplicate'})
@@ -143,10 +143,10 @@ def _verify_end(stream):
     trailing_bytes = 0
     for chunk in iter(lambda: stream.read(1024 * 1024), b''):
         if chunk.count(0) != len(chunk):
-            raise ValueError('Archive has invalid data after its last member.')
+            raise tarfile.ReadError('Archive has invalid data after its last member.')
         trailing_bytes += len(chunk)
     if trailing_bytes < tarfile.BLOCKSIZE or trailing_bytes % tarfile.BLOCKSIZE:
-        raise ValueError('Archive end marker is missing or incomplete.')
+        raise tarfile.ReadError('Archive end marker is missing or incomplete.')
 
 
 def _archive_mode(entry):

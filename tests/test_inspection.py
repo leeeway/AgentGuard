@@ -383,7 +383,11 @@ class Inspection(unittest.TestCase):
     def test_verify_export_rejects_missing_tar_end_and_truncated_gzip(self):
         Path('asset').write_bytes(b'data')
         self.run_script('pass')
-        for path, options, cutoff in (('short.tar', [], 1024), ('short.tar.gz', ['--gzip'], -4)):
+        for path, options, cutoff in (
+            ('short.tar', [], 1024),
+            ('one-end-block.tar', [], 1536),
+            ('short.tar.gz', ['--gzip'], -4),
+        ):
             with self.subTest(path=path):
                 result = self.runner.invoke(main, ['export', path, *options])
                 self.assertEqual(result.exit_code, 0, result.output)
