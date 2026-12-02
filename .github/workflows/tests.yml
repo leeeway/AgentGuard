@@ -7,6 +7,13 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         python: ['3.10', '3.12', '3.13']
+        exclude:
+          - os: macos-latest
+            python: '3.13'
+        include:
+          # Keep arm64 coverage on macOS 15 after repeated allocation failures on macos-latest.
+          - os: macos-15
+            python: '3.13'
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
