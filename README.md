@@ -337,11 +337,14 @@ agentguard show --session <完整会话ID> -- src/main.py
 ```bash
 agentguard export /tmp/agentguard-session.tar
 agentguard export /tmp/agentguard-src.tar --snapshot before-verification --under src
+agentguard export /tmp/agentguard-src.tar.gz --gzip --under src
 ```
 
 `export` 默认导出最新会话的结束快照。可通过 `--session` 指定完整会话 ID，通过 `--snapshot` 选择 `before`、`before-verification` 或 `after`。可重复用 `--under` 选择快照内的目录，归档同时保留其父目录和相对路径。
 
 tar 保留快照内的文件内容、空目录、普通权限位和符号链接。命令在校验文件内容并完成归档后才发布仅所有者可读写的目标文件，拒绝覆盖已有路径。目标目录需要支持硬链接。导出从快照读取，适合在其他目录检查会话结果。
+
+`--gzip` 生成压缩的 tar 归档。新版快照对象会分块读入，写入归档的同时校验 SHA-256。旧快照的内嵌文件仍从清单解码。
 
 ### 快照排除规则
 
@@ -686,6 +689,7 @@ max_history = 30
 - [x] 按目录检查工作区差异并分块计算文件哈希
 - [x] 从指定会话和阶段提取单个文件的原始字节
 - [x] 导出整份快照或选定子树为 tar 归档
+- [x] gzip 归档及快照对象流式导出校验
 - [x] 会话决策审计日志、Python/Node.js Hook 事件与 JSON 查询
 - [x] 审计归档日志保留策略、清理预览与快照关联保护
 - [ ] 更广泛进程事件覆盖

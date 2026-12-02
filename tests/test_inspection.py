@@ -264,6 +264,36 @@ class Inspection(unittest.TestCase):
         self.assertEqual(Path('src/nested/asset').read_bytes(), b'live edit')
         self.assertFalse(list(Path('.').glob('.agentguard-export-*')))
 
+    def test_gzip_export_reads_objects_in_chunks_and_preserves_the_archive(self):
+        payload = b'\x00\xffrepeated data\n' * 100_000
+        Path('asset').write_bytes(payload)
+        self.run_script('pass')
+        sizes = []
+
+        def open_object(*args, **kwargs):
+            stream = open(*args, **kwargs)
+            original_read = stream.read
+
+            def read(size=-1):
+                self.assertGreater(size, 0)
+                self.assertLessEqual(size, 1024 * 1024)
+                sizes.append(size)
+                return original_read(size)
+
+            stream.read = read
+            return stream
+
+        with patch('agentguard.archives.open', side_effect=open_object, create=True):
+            for destination in ('first.tar.gz', 'second.tar.gz'):
+                result = self.runner.invoke(main, ['export', '--gzip', destination])
+                self.assertEqual(result.exit_code, 0, result.output)
+        self.assertGreater(len(sizes), 2)
+        first = Path('first.tar.gz')
+        self.assertLess(first.stat().st_size, len(payload))
+        self.assertEqual(first.read_bytes(), Path('second.tar.gz').read_bytes())
+        with tarfile.open(first, mode='r:gz') as archive, archive.extractfile('asset') as saved:
+            self.assertEqual(saved.read(), payload)
+
     def test_export_never_publishes_a_partial_archive_or_replaces_existing_file(self):
         Path('a').write_bytes(b'healthy')
         Path('z').write_bytes(b'recorded')
@@ -291,10 +321,11 @@ class Inspection(unittest.TestCase):
         self.assertEqual(Path('raced.tar').read_bytes(), b'created during export')
 
         (objects.directory(Path.cwd()) / objects.digest(b'recorded')).write_bytes(b'corrupt')
-        result = self.runner.invoke(main, ['export', 'missing.tar'])
-        self.assertEqual(result.exit_code, 1, result.output)
-        self.assertIn('checksum mismatch', result.output)
-        self.assertFalse(Path('missing.tar').exists())
+        for flags in ([], ['--gzip']):
+            result = self.runner.invoke(main, ['export', 'missing.tar', *flags])
+            self.assertEqual(result.exit_code, 1, result.output)
+            self.assertIn('checksum mismatch', result.output)
+            self.assertFalse(Path('missing.tar').exists())
         self.assertFalse(list(Path('.').glob('.agentguard-export-*')))
 
     def test_show_requires_a_recorded_regular_file_and_valid_session_id(self):

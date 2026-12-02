@@ -429,14 +429,15 @@ def show_command(session, snapshot, path):
 @click.option('--session', help='Full session ID; defaults to the latest recorded session.')
 @click.option('--snapshot', type=click.Choice(SNAPSHOT_CHOICES), default='after', show_default=True)
 @click.option('--under', 'directories', multiple=True, metavar='DIR', help='Export this recorded directory and its descendants; repeatable.')
-def export_command(destination, session, snapshot, directories):
+@click.option('--gzip', 'compress', is_flag=True, help='Compress the tar archive with gzip.')
+def export_command(destination, session, snapshot, directories, compress):
     """Export a saved snapshot as a tar archive."""
     root = Path.cwd()
     core.config(root)
     with workspace_lock(core.store(root)):
         record = core.load_session_manifest(root, session)
         manifest = inspection.snapshot_manifest(record, snapshot)
-        count = archives.export_snapshot(root, manifest, destination, directories=directories)
+        count = archives.export_snapshot(root, manifest, destination, directories=directories, compress=compress)
     click.echo(f'Exported {count} snapshot entries to ' + json.dumps(str(destination), ensure_ascii=False))
 
 
