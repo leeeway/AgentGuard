@@ -140,6 +140,29 @@ def drift_report(root, record, snapshot, settings, *, contents=False, paths=(), 
     }
 
 
+def recovery_fingerprint(record, current):
+    # Preview keeps digests and recovery keeps file bytes. Use the same identity for both.
+    after = {}
+    for path, entry in current.items():
+        identity = _metadata(entry, contents=True)
+        if entry['kind'] == 'file':
+            identity['object'] = _file_digest(entry)
+        after[path] = identity
+    payload = {
+        'session': record['id'], 'snapshot_excludes': record.get('snapshot_excludes', []),
+        'before': record['before'], 'after': after,
+    }
+    return objects.digest(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode('ascii'))
+
+
+def recovery_report(record, current, *, dry_run, fingerprint):
+    return {
+        'session': record['id'], 'dry_run': dry_run, 'fingerprint': fingerprint,
+        'snapshot_excludes': record.get('snapshot_excludes', []),
+        'changes': _comparison_rows(record['before'], current, False, (), None),
+    }
+
+
 def _comparison_rows(before, after, contents, paths, root):
     changed = [path for path in core.changes(before, after)
                if not _same_file(before.get(path), after.get(path))]

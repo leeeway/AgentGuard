@@ -132,6 +132,65 @@ class SnapshotBudget(unittest.TestCase):
         self.assertNotIn('incomplete-session', codes)
         self.assertNotIn('unfinished-recovery', codes)
 
+    def test_recover_checks_preview_fingerprint_before_saving(self):
+        self.limits('max_file_bytes = 4\nexclude = ["cache"]')
+        Path('a').write_text('prev')
+        Path('a').chmod(0o640)
+        Path('link').symlink_to('a')
+        first = "from pathlib import Path; Path('a').write_text('old')"
+        result = self.runner.invoke(main, ['run', '--', sys.executable, '-c', first])
+        self.assertEqual(result.exit_code, 0, result.output)
+        command = "from pathlib import Path; Path('a').write_text('12345')"
+        result = self.runner.invoke(main, ['run', '--', sys.executable, '-c', command])
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertIn('budget exceeded', result.output)
+        root = Path.cwd()
+        (objects.directory(root) / objects.digest(b'prev')).unlink()
+        record = core.load_session_manifest(root)
+        manifest = core.snapshot_directory(root) / (record['id'] + '.json')
+        original = manifest.read_bytes()
+        self.limits('max_file_bytes = 5')
+
+        preview = self.runner.invoke(main, ['recover', '--dry-run', '--json'])
+        self.assertEqual(preview.exit_code, 0, preview.output)
+        plan = json.loads(preview.output)
+        self.assertEqual(plan['session'], record['id'])
+        self.assertTrue(plan['dry_run'])
+        self.assertEqual(plan['snapshot_excludes'], ['cache'])
+        self.assertEqual([(row['path'], row['change']) for row in plan['changes']], [('a', 'modified')])
+        self.assertRegex(plan['fingerprint'], r'^[0-9a-f]{64}$')
+        self.assertEqual(manifest.read_bytes(), original)
+
+        args = ['recover', '--session', plan['session'], '--expect-fingerprint', plan['fingerprint'], '--json']
+        Path('a').write_text('54321')
+        rejected = self.runner.invoke(main, args)
+        self.assertEqual(rejected.exit_code, 1, rejected.output)
+        self.assertIn('Recovery fingerprint changed', rejected.output)
+        self.assertEqual(manifest.read_bytes(), original)
+        self.assertFalse((objects.directory(root) / objects.digest(b'54321')).exists())
+
+        Path('a').write_text('12345')
+        Path('a').chmod(0o600)
+        rejected = self.runner.invoke(main, args)
+        self.assertEqual(rejected.exit_code, 1, rejected.output)
+        self.assertEqual(manifest.read_bytes(), original)
+
+        Path('a').chmod(0o640)
+        Path('link').unlink()
+        Path('link').symlink_to('missing')
+        rejected = self.runner.invoke(main, args)
+        self.assertEqual(rejected.exit_code, 1, rejected.output)
+        self.assertEqual(manifest.read_bytes(), original)
+
+        Path('link').unlink()
+        Path('link').symlink_to('a')
+        Path('cache').write_bytes(b'excluded later edit')
+        recovered = self.runner.invoke(main, args)
+        self.assertEqual(recovered.exit_code, 0, recovered.output)
+        self.assertEqual(json.loads(recovered.output), dict(plan, dry_run=False))
+        self.assertEqual(Path('a').read_text(), '12345')
+        self.assertIn('after', core.load_session_manifest(root))
+
     def test_invalid_limits(self):
         for value in ('0', '-1', 'true', '"100"'):
             self.limits('max_total_bytes = ' + value)

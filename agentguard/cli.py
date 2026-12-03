@@ -193,31 +193,48 @@ def run(command, python_hooks, node_hooks, rollback_on_failure, verify, verify_t
 @main.command('recover')
 @click.option('--session', help='Require the latest non-undone session to match this exact ID.')
 @click.option('--dry-run', is_flag=True, help='Preview changed paths without saving a final snapshot.')
-def recover_command(session, dry_run):
+@click.option('--json', 'as_json', is_flag=True, help='Emit changes and a recovery fingerprint as JSON.')
+@click.option('--expect-fingerprint', help='Require the current recovery fingerprint to match a preview.')
+def recover_command(session, dry_run, as_json, expect_fingerprint):
     """Save the current workspace as the final snapshot of an interrupted session."""
     root = Path.cwd()
     settings = core.config(root)
     with workspace_lock(core.store(root)):
-        history = core.records(root, contents=False)
+        history = core.records(root, contents=False, check_objects=False)
         latest = next((record for record in reversed(history) if not record.get('undone')), None)
         if latest is None or 'after' in latest:
             raise click.ClickException('The latest non-undone session must be incomplete to recover it.')
         if session is not None and session != latest['id']:
             raise click.ClickException('The requested session is not the latest non-undone session.')
 
-        record = objects.unpack(root, latest)
         # Recovery captures the same scope as the original run, with today's budget.
-        limits = dict(settings.get('snapshots', {}), exclude=record.get('snapshot_excludes', []))
-        record['after'] = core.capture(root, {'snapshots': limits})
         if dry_run:
-            click.echo(f"Recovery preview for session {record['id']}")
-            click.echo(inspection.format_diff(inspection.diff_report(record)), nl=False)
-            return
+            objects.check_references(root, [latest], verify=True)
+            record = latest
+        else:
+            record = objects.unpack(root, latest)
+        limits = dict(settings.get('snapshots', {}), exclude=latest.get('snapshot_excludes', []))
+        current = core.capture(root, {'snapshots': limits}, contents=not dry_run)
 
-        record['recovered_at'] = datetime.now(timezone.utc).isoformat()
-        core.save(root, record)
-    click.echo(f"Saved the current workspace as the final snapshot for session {record['id']}.")
-    click.echo('Use agentguard undo --dry-run to review the rollback.')
+        fingerprint = None
+        if as_json or expect_fingerprint is not None:
+            fingerprint = inspection.recovery_fingerprint(latest, current)
+        if expect_fingerprint is not None and fingerprint != expect_fingerprint:
+            raise click.ClickException('Recovery fingerprint changed. Run recover --dry-run --json to preview again.')
+        if dry_run or as_json:
+            report = inspection.recovery_report(latest, current, dry_run=dry_run, fingerprint=fingerprint)
+        if not dry_run:
+            record['after'] = current
+            record['recovered_at'] = datetime.now(timezone.utc).isoformat()
+            core.save(root, record)
+    if as_json:
+        click.echo(json.dumps(report))
+    elif dry_run:
+        click.echo(f"Recovery preview for session {record['id']}")
+        click.echo(inspection.format_diff(report), nl=False)
+    else:
+        click.echo(f"Saved the current workspace as the final snapshot for session {record['id']}.")
+        click.echo('Use agentguard undo --dry-run to review the rollback.')
 
 
 def _emit_restore_report(operation, record, dry_run, paths, conflicts=()):
