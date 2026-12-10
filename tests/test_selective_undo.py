@@ -89,6 +89,36 @@ class SelectiveUndo(unittest.TestCase):
             self.assertNotEqual(self.runner.invoke(main, ['undo'] + args).exit_code, 0)
         self.assertEqual(Path('a').read_text(), 'agent a')
 
+    def test_undo_fingerprint_guards_path_selection_and_partial_state(self):
+        self.execute()
+        preview = self.runner.invoke(main, ['undo', '--dry-run', '--json'])
+        self.assertEqual(preview.exit_code, 0, preview.output)
+        plan = json.loads(preview.output)
+        self.assertRegex(plan['fingerprint'], r'^[0-9a-f]{64}$')
+        args = ['undo', '--session', plan['session'], '--expect-fingerprint', plan['fingerprint']]
+        different_paths = self.runner.invoke(main, [*args, '--path', 'a'])
+        self.assertEqual(different_paths.exit_code, 1, different_paths.output)
+        self.assertIn('Restore fingerprint changed', different_paths.output)
+        self.assertEqual(Path('a').read_text(), 'agent a')
+
+        partial = self.runner.invoke(main, ['undo', '--path', 'a'])
+        self.assertEqual(partial.exit_code, 0, partial.output)
+        stale = self.runner.invoke(main, args)
+        self.assertEqual(stale.exit_code, 1, stale.output)
+        self.assertIn('Restore fingerprint changed', stale.output)
+        self.assertEqual(Path('a').read_text(), 'before a')
+        self.assertEqual(Path('b').read_text(), 'agent b')
+
+        preview = self.runner.invoke(main, ['undo', '--dry-run', '--json'])
+        self.assertEqual(preview.exit_code, 0, preview.output)
+        refreshed = json.loads(preview.output)
+        self.assertEqual(refreshed['session'], plan['session'])
+        self.assertEqual(refreshed['paths'], ['b'])
+        self.assertNotEqual(refreshed['fingerprint'], plan['fingerprint'])
+        applied = self.runner.invoke(main, ['undo', '--expect-fingerprint', refreshed['fingerprint']])
+        self.assertEqual(applied.exit_code, 0, applied.output)
+        self.assertEqual(Path('b').read_text(), 'before b')
+
     def test_created_files_and_links_then_directory_cleanup(self):
         self.execute("from pathlib import Path; Path('d').mkdir(); Path('d/new').touch(); Path('link').symlink_to('a')")
         result = self.runner.invoke(main, ['undo', '--path', 'd/new', '--path', 'link'])

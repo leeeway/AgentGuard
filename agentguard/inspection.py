@@ -152,6 +152,19 @@ def recovery_fingerprint(record, current):
         'session': record['id'], 'snapshot_excludes': record.get('snapshot_excludes', []),
         'before': record['before'], 'after': after,
     }
+    return _fingerprint(payload)
+
+
+def restore_fingerprint(record, operation, paths):
+    return _fingerprint({
+        'operation': operation, 'session': record['id'], 'paths': sorted(set(paths)),
+        'before': record['before'], 'after': record['after'],
+        'snapshot_excludes': record.get('snapshot_excludes', []),
+        'undone': record.get('undone', False), 'restored_paths': sorted(record.get('restored_paths', [])),
+    })
+
+
+def _fingerprint(payload):
     return objects.digest(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode('ascii'))
 
 

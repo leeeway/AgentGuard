@@ -135,7 +135,9 @@ class RedoSessions(unittest.TestCase):
         workspace = core.capture(Path.cwd())
         self.assertIn('would reapply: "a"', self.invoke('redo', '--dry-run').output)
         preview = self.invoke('redo', '--dry-run', '--json', '--session', record['id'], '--path', 'a')
-        self.assertEqual(json.loads(preview.output), {
+        plan = json.loads(preview.output)
+        self.assertRegex(plan.pop('fingerprint'), r'^[0-9a-f]{64}$')
+        self.assertEqual(plan, {
             'operation': 'redo', 'session': record['id'], 'dry_run': True, 'paths': ['a'], 'conflicts': [],
         })
         self.assertEqual(core.capture(Path.cwd()), workspace)
@@ -143,6 +145,24 @@ class RedoSessions(unittest.TestCase):
         for path in ('../escape', 'missing', 'd', 'd/file'):
             self.invoke('redo', '--path', path, code=1)
         self.assertEqual(core.capture(Path.cwd()), workspace)
+
+    def test_redo_fingerprint_preserves_workspace_preflight(self):
+        record = self.run_script()
+        self.invoke('undo')
+        args = ['redo', '--session', record['id'], '--path', 'a']
+        preview = self.invoke(*args, '--dry-run', '--json')
+        fingerprint = json.loads(preview.output)['fingerprint']
+        Path('a').write_text('edited after preview')
+        conflict = self.invoke(*args, '--expect-fingerprint', fingerprint, '--json', code=1)
+        report = json.loads(conflict.output)
+        self.assertEqual(report['conflicts'], ['a'])
+        self.assertNotIn('fingerprint', report)
+        self.assertEqual(Path('a').read_text(), 'edited after preview')
+
+        Path('a').write_text('before a')
+        self.invoke(*args, '--expect-fingerprint', fingerprint)
+        self.assertEqual(Path('a').read_text(), 'agent a')
+        self.assertEqual(Path('b').read_text(), 'before b')
 
     def test_excluded_content_blocks_directory_removal_before_mutation(self):
         config = Path('.agentguard/config.toml')

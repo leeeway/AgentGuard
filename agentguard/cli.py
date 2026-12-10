@@ -237,14 +237,24 @@ def recover_command(session, dry_run, as_json, expect_fingerprint):
         click.echo('Use agentguard undo --dry-run to review the rollback.')
 
 
-def _emit_restore_report(operation, record, dry_run, paths, conflicts=()):
-    click.echo(json.dumps({
+def _emit_restore_report(operation, record, dry_run, paths, conflicts=(), *, fingerprint=None):
+    report = {
         'operation': operation, 'session': record['id'] if record else None,
         'dry_run': dry_run, 'paths': paths, 'conflicts': list(conflicts),
-    }))
+    }
+    if fingerprint is not None:
+        report['fingerprint'] = fingerprint
+    click.echo(json.dumps(report))
 
 
-def _restore_session(apply, operation, root, record, dry_run, paths, as_json):
+def _restore_session(apply, operation, root, record, dry_run, paths, as_json, *, expect_fingerprint):
+    fingerprint = None
+    needs_fingerprint = expect_fingerprint is not None or (dry_run and as_json)
+    if needs_fingerprint and record is not None and 'after' in record:
+        fingerprint = inspection.restore_fingerprint(record, operation, paths)
+    if expect_fingerprint is not None and fingerprint != expect_fingerprint:
+        raise click.ClickException(f'Restore fingerprint changed. Run {operation} --dry-run --json to preview again.')
+
     touched = []
     try:
         if record is not None:
@@ -256,7 +266,7 @@ def _restore_session(apply, operation, root, record, dry_run, paths, as_json):
         _emit_restore_report(operation, record, dry_run, exc.paths, exc.conflicts)
         raise click.exceptions.Exit(1) from exc
     if as_json:
-        _emit_restore_report(operation, record, dry_run, touched)
+        _emit_restore_report(operation, record, dry_run, touched, fingerprint=fingerprint if dry_run else None)
     return touched
 
 
@@ -265,8 +275,9 @@ def _restore_session(apply, operation, root, record, dry_run, paths, as_json):
 @click.option('--session', help='Require the latest non-undone session to match this exact ID.')
 @click.option('--dry-run', is_flag=True, help='Check conflicts and preview paths without changing files.')
 @click.option('--json', 'as_json', is_flag=True, help='Emit the session, paths, and any workspace conflicts as JSON.')
+@click.option('--expect-fingerprint', help='Require the undo plan to match a previous JSON preview.')
 @click.option('--path', 'paths', multiple=True, help='Restore only this exact relative file/link path; repeatable.')
-def undo(undo_all, session, dry_run, as_json, paths):
+def undo(undo_all, session, dry_run, as_json, paths, expect_fingerprint):
     """Undo the latest session, refusing to overwrite subsequent edits."""
     if undo_all and paths:
         raise click.UsageError('--all and --path cannot be combined.')
@@ -279,7 +290,8 @@ def undo(undo_all, session, dry_run, as_json, paths):
             raise click.ClickException('The requested session is not the latest non-undone session.')
         if record is not None and 'after' not in record:
             raise click.ClickException('The latest session is incomplete. Run agentguard recover --dry-run to inspect it.')
-        touched = _restore_session(core.restore, 'undo', root, record, dry_run, paths, as_json)
+        touched = _restore_session(core.restore, 'undo', root, record, dry_run, paths, as_json,
+                                   expect_fingerprint=expect_fingerprint)
     if as_json:
         return
     if record is None:
@@ -296,8 +308,9 @@ def undo(undo_all, session, dry_run, as_json, paths):
 @click.option('--session', help='Full session ID; defaults to the most recently undone session.')
 @click.option('--dry-run', is_flag=True, help='Preview redo and check conflicts without changing files.')
 @click.option('--json', 'as_json', is_flag=True, help='Emit the session, paths, and any workspace conflicts as JSON.')
+@click.option('--expect-fingerprint', help='Require the redo plan to match a previous JSON preview.')
 @click.option('--path', 'paths', multiple=True, help='Reapply only this exact relative file/link path; repeatable.')
-def redo_command(session, dry_run, as_json, paths):
+def redo_command(session, dry_run, as_json, paths, expect_fingerprint):
     """Reapply recorded agent results for previously undone paths."""
     root = Path.cwd()
     core.config(root)
@@ -308,7 +321,8 @@ def redo_command(session, dry_run, as_json, paths):
             history = core.records(root, contents=False, check_objects=False)
             candidates = [record for record in history if core.undone_paths(record)]
             record = max(candidates, key=lambda r: r.get('last_undo_ns', 0), default=None)
-        touched = _restore_session(core.reapply, 'redo', root, record, dry_run, paths, as_json)
+        touched = _restore_session(core.reapply, 'redo', root, record, dry_run, paths, as_json,
+                                   expect_fingerprint=expect_fingerprint)
     if as_json:
         return
     if record is None:

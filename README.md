@@ -123,13 +123,16 @@ redo 从会话执行后快照恢复文件，不重新运行 Agent、验证命令
 
 ```bash
 agentguard undo --dry-run --json
-agentguard undo --session <预览中的会话ID> --json
+agentguard undo --session "$SESSION_ID" --expect-fingerprint "$UNDO_FINGERPRINT" --json
 agentguard redo --dry-run --json --path src/main.py
+agentguard redo --session "$SESSION_ID" --path src/main.py --expect-fingerprint "$REDO_FINGERPRINT"
 ```
 
 `undo --session` 要求当前最新且尚未完全撤销的会话与指定 ID 一致。预览之后即使有新会话完成，执行时也会在工作区锁内重新校验目标和文件冲突。按路径预览后，执行时请传入相同的 `--path`。
 
 `undo` 和 `redo` 的 JSON 包含 `operation`、`session`、`dry_run`、`paths` 和 `conflicts`。工作区冲突会返回退出码 1 和非空的 `conflicts`，整批操作会被拒绝。没有可操作会话时，默认选择返回 `session: null` 与空路径数组。无效选择、会话不匹配及读取失败等错误通过标准错误输出。
+
+有可操作会话且预览通过时，`--dry-run --json` 还会返回 `fingerprint`。执行时传入该值可核对操作、目标会话、路径选择和已撤销状态。若指纹已过期，命令会在改动文件前退出并提示重新预览。即使指纹匹配，执行仍会重新检查工作区冲突。
 
 预览和执行只检查与本次恢复相关的工作区路径及其父目录。待删除目录会额外检查直接子项。后续加入的子目录会以目录路径报告冲突，目录内的文件无需逐个读取。
 
@@ -690,6 +693,7 @@ max_history = 30
 - [x] 按文件/符号链接撤销、部分恢复状态与剩余变更跟踪
 - [x] 快照重做、按文件重做、预览与混合恢复状态冲突检查
 - [x] 撤销与重做的 JSON 预览及撤销会话 ID 校验
+- [x] 撤销与重做执行前校验预览指纹
 - [x] 按恢复路径检查工作区冲突并保护待删除目录中的额外内容
 - [x] 撤销和重做按目标会话加载并校验快照对象
 - [x] 可选失败自动恢复，保留退出码与失败差异审计
