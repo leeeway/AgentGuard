@@ -98,13 +98,13 @@ def _phase_manifests(record, phase):
     return record[start], record[end]
 
 
-def diff_report(record, contents=False, paths=(), *, root=None, phase='session'):
+def diff_report(record, contents=False, paths=(), *, root=None, phase='session', subtrees=()):
     before, after = _phase_manifests(record, phase)
-    rows = _change_rows(before, after, core.changes(before, after), contents, paths, root)
+    rows = _change_rows(before, after, core.changes(before, after), contents, paths, root, subtrees=subtrees)
     return {'session': record['id'], 'phase': phase, 'changes': rows}
 
 
-def compare_report(source, target, *, from_snapshot, to_snapshot, root, contents=False, paths=()):
+def compare_report(source, target, *, from_snapshot, to_snapshot, root, contents=False, paths=(), subtrees=()):
     before = snapshot_manifest(source, from_snapshot)
     after = snapshot_manifest(target, to_snapshot)
     return {
@@ -112,7 +112,7 @@ def compare_report(source, target, *, from_snapshot, to_snapshot, root, contents
                  'snapshot_excludes': source.get('snapshot_excludes', [])},
         'to': {'session': target['id'], 'snapshot': to_snapshot,
                'snapshot_excludes': target.get('snapshot_excludes', [])},
-        'changes': _comparison_rows(before, after, contents, paths, root),
+        'changes': _comparison_rows(before, after, contents, paths, root, subtrees=subtrees),
     }
 
 
@@ -176,10 +176,10 @@ def recovery_report(record, current, *, dry_run, fingerprint):
     }
 
 
-def _comparison_rows(before, after, contents, paths, root):
+def _comparison_rows(before, after, contents, paths, root, *, subtrees=()):
     changed = [path for path in core.changes(before, after)
                if not _same_file(before.get(path), after.get(path))]
-    return _change_rows(before, after, changed, contents, paths, root)
+    return _change_rows(before, after, changed, contents, paths, root, subtrees=subtrees)
 
 
 def _same_file(old, new):
@@ -194,15 +194,15 @@ def _file_digest(entry):
     return entry['object']
 
 
-def _change_rows(before, after, changed, contents, paths, root):
+def _change_rows(before, after, changed, contents, paths, root, *, subtrees=()):
     changed_paths = set(changed)
     for path in paths:
         if path not in changed_paths:
             raise ValueError('Path has no recorded changes: ' + path)
-    selected_paths = set(paths)
+    matches = _path_filter(paths, subtrees)
     rows = []
     for path in changed:
-        if selected_paths and path not in selected_paths:
+        if not matches(path):
             continue
         old, new = before.get(path), after.get(path)
         label = 'added' if old is None else 'deleted' if new is None else 'modified'

@@ -137,6 +137,39 @@ class Inspection(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(result.output, 'modified: "mode"\n')
 
+    def test_saved_diffs_scope_directory_changes_before_reporting_exit_status(self):
+        self.run_script("""from pathlib import Path
+for directory in ('src/nested', 'src-extra'):
+    Path(directory).mkdir(parents=True)
+for path in ('src/nested/file', 'src-extra/file', 'exact'):
+    Path(path).write_text(path)
+""")
+        session = core.load_session_manifest(Path.cwd())['id']
+        commands = (['diff'], ['compare', session, session, '--from-snapshot', 'before'])
+        for command in commands:
+            with self.subTest(command=command):
+                args = [*command, '--json', '--exit-code']
+                with patch.object(objects, 'read', wraps=objects.read) as read:
+                    result = self.runner.invoke(main, [*args, '--under', 'src', '--under', 'src/nested',
+                                                       '--path', 'exact', '--contents'])
+                self.assertEqual(result.exit_code, 3, result.output)
+                self.assertEqual([row['path'] for row in json.loads(result.output)['changes']],
+                                 ['exact', 'src', 'src/nested', 'src/nested/file'])
+                self.assertEqual([call.args[1] for call in read.call_args_list],
+                                 [objects.digest(b'exact'), objects.digest(b'src/nested/file')])
+
+                clean = self.runner.invoke(main, [*args, '--under', 'missing'])
+                self.assertEqual(clean.exit_code, 0, clean.output)
+                self.assertEqual(json.loads(clean.output)['changes'], [])
+
+                invalid = self.runner.invoke(main, [*args, '--under', '../src'])
+                self.assertEqual(invalid.exit_code, 1, invalid.output)
+                self.assertIn('workspace-relative path', invalid.output)
+
+                missing = self.runner.invoke(main, [*args, '--under', 'src', '--path', 'missing'])
+                self.assertEqual(missing.exit_code, 1, missing.output)
+                self.assertIn('Path has no recorded changes', missing.output)
+
     def test_drift_reports_live_changes_without_saving_or_opening_objects(self):
         Path('a').write_text('old')
         Path('b').touch()

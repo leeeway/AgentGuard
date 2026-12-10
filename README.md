@@ -291,6 +291,7 @@ agentguard diff                      # 最近一次会话，包括已撤销会�
 agentguard diff --session <完整会话ID>
 agentguard diff --contents --path src/main.py
 agentguard diff --json --path src/main.py
+agentguard diff --under src --path pyproject.toml --exit-code
 ```
 
 历史记录包括会话 ID、状态（complete / incomplete / partially-undone / undone）、UTC 开始与结束时间、退出码、启用的 Hook 和变更路径数量。旧快照缺少的元数据显示为空；没有成功取得进程退出状态时，退出码显示 unknown。只记录会话元数据，不保存启动命令参数。普通历史随 `max_history` 裁剪，固定及待处理恢复会话不计入该数量。
@@ -303,10 +304,13 @@ agentguard diff --json --path src/main.py
 
 `diff --json` 返回会话 ID `session`、比较阶段 `phase` 和按路径排序的 `changes` 数组。每条变更包含 `path`、`change`（added、deleted 或 modified）、`before` 和 `after`。前后两侧记录文件类型与适用的权限位，缺失侧为 `null`。无变更时数组为空，指定的 `--path` 在所选阶段无变更时会报错。显式添加 `--contents` 可查看符号链接目标和转义后的文本差异 `patch`，二进制文件的 `patch` 为 `null`。
 
+`diff` 和 `compare` 都支持可重复的 `--under`，查看指定目录本身及其后代的变更。它可以与 `--path` 组合，命中任一范围就会纳入结果，重叠路径只报告一次。目录范围没有变更时返回空结果。添加 `--exit-code` 后，有匹配差异返回 3，无差异返回 0，读取或检查失败返回 1。
+
 ### 跨会话比较快照
 
 ```bash
 agentguard compare "$FIRST_SESSION_ID" "$SECOND_SESSION_ID" --json
+agentguard compare "$FIRST_SESSION_ID" "$SECOND_SESSION_ID" --under src --exit-code
 agentguard compare "$FIRST_SESSION_ID" "$SECOND_SESSION_ID" \
   --from-snapshot before-verification --to-snapshot before --path src/main.py --contents
 ```
@@ -710,6 +714,7 @@ max_history = 30
 - [x] 按文件、目录和执行阶段检索会话历史
 - [x] 基于清单的历史查询、按需读取差异正文与去重校验
 - [x] 跨会话和阶段比较保存的快照
+- [x] 快照差异与跨会话比较的目录筛选和 CI 差异退出码
 - [x] 工作区与快照比较、按路径检查和 CI 差异退出码
 - [x] 按目录检查工作区差异并分块计算文件哈希
 - [x] 从指定会话和阶段提取单个文件的原始字节

@@ -390,13 +390,15 @@ def history_command(as_json, limit, phase, paths, subtrees):
 @click.option('--json', 'as_json', is_flag=True, help='Emit the selected comparison as JSON.')
 @click.option('--contents', is_flag=True, help='Show text contents, which may include secrets.')
 @click.option('--path', 'paths', multiple=True, help='Only show this recorded workspace-relative path; repeatable.')
-def diff_command(session, phase, as_json, contents, paths):
+@click.option('--under', 'subtrees', multiple=True, metavar='DIR', help='Show changes in this directory and its descendants; repeatable.')
+@click.option('--exit-code', is_flag=True, help='Exit with status 3 when differences are found.')
+def diff_command(session, phase, as_json, contents, paths, subtrees, exit_code):
     """Inspect recorded before/after changes without reading current workspace files."""
     root = Path.cwd()
     core.config(root)
     record = inspection.select(core.records(root, contents=False), session)
-    report = inspection.diff_report(record, contents, paths, root=root, phase=phase)
-    _emit_diff(report, as_json, contents)
+    report = inspection.diff_report(record, contents, paths, root=root, phase=phase, subtrees=subtrees)
+    _emit_diff(report, as_json, contents, exit_code=exit_code)
 
 
 @main.command('compare')
@@ -407,14 +409,16 @@ def diff_command(session, phase, as_json, contents, paths):
 @click.option('--json', 'as_json', is_flag=True, help='Emit the chosen snapshots and their differences as JSON.')
 @click.option('--contents', is_flag=True, help='Show text contents, which may include secrets.')
 @click.option('--path', 'paths', multiple=True, help='Only show this recorded workspace-relative path; repeatable.')
-def compare_command(from_session, to_session, from_snapshot, to_snapshot, as_json, contents, paths):
+@click.option('--under', 'subtrees', multiple=True, metavar='DIR', help='Show changes in this directory and its descendants; repeatable.')
+@click.option('--exit-code', is_flag=True, help='Exit with status 3 when differences are found.')
+def compare_command(from_session, to_session, from_snapshot, to_snapshot, as_json, contents, paths, subtrees, exit_code):
     """Compare saved snapshots by full session ID, without reading workspace files."""
     root = Path.cwd()
     source = core.load_session_manifest(root, from_session)
     target = source if from_session == to_session else core.load_session_manifest(root, to_session)
     report = inspection.compare_report(source, target, from_snapshot=from_snapshot, to_snapshot=to_snapshot,
-                                       root=root, contents=contents, paths=paths)
-    _emit_diff(report, as_json, contents)
+                                       root=root, contents=contents, paths=paths, subtrees=subtrees)
+    _emit_diff(report, as_json, contents, exit_code=exit_code)
 
 
 @main.command('drift')
@@ -432,16 +436,16 @@ def drift_command(session, snapshot, as_json, contents, paths, subtrees, exit_co
     with workspace_lock(core.store(root)):
         record = core.load_session_manifest(root, session)
         report = inspection.drift_report(root, record, snapshot, settings, contents=contents, paths=paths, subtrees=subtrees)
-    _emit_diff(report, as_json, contents)
-    if exit_code and report['changes']:
-        raise click.exceptions.Exit(3)
+    _emit_diff(report, as_json, contents, exit_code=exit_code)
 
 
-def _emit_diff(report, as_json, contents):
+def _emit_diff(report, as_json, contents, *, exit_code):
     if as_json:
         click.echo(json.dumps(report))
     else:
         click.echo(inspection.format_diff(report, contents), nl=False)
+    if exit_code and report['changes']:
+        raise click.exceptions.Exit(3)
 
 
 @main.command('show')
