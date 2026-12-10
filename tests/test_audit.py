@@ -60,11 +60,31 @@ try { cp.execSync('echo FORBIDDEN_PRIVATE_TOKEN'); } catch(e) { if(e.code !== 'A
         core.save(Path.cwd(), {'id': '0' * 20 + '-' + 'a' * 32, 'before': {}, 'after': {}})
         self.assertEqual(self.rows(), [])
 
+    def test_combined_audit_filters_apply_before_limit(self):
+        root = Path.cwd()
+        path = audit.initialize(root, '0' * 20 + '-' + 'a' * 32)
+        for source, event, decision in [
+            ('python', 'spawn', 'blocked'),
+            ('python', 'open', 'warning'),
+            ('node', 'spawn', 'blocked'),
+            ('cli', 'spawn', 'blocked'),
+            ('node', 'spawn.extra', 'blocked'),
+            ('python', 'open', 'allowed'),
+        ]:
+            audit.append(path, source, event, decision, [])
+
+        rows = self.rows('--session', path.stem, '--source', 'python', '--source', 'node',
+                         '--event', 'spawn', '--event', 'open', '--decision', 'warning',
+                         '--decision', 'blocked', '--limit', '2')
+        self.assertEqual([(r['source'], r['event'], r['decision']) for r in rows],
+                         [('python', 'open', 'warning'), ('node', 'spawn', 'blocked')])
+        self.assertEqual(self.rows('--session', path.stem, '--event', 'missing'), [])
+
     def test_corrupt_log_and_symlink_rejected(self):
         self.runner.invoke(main, ['run', '--', sys.executable, '-c', 'pass'])
         path = audit.path_for(Path.cwd(), core.records(Path.cwd())[0]['id'])
         path.write_text('{')
-        result = self.runner.invoke(main, ['audit'])
+        result = self.runner.invoke(main, ['audit', '--decision', 'blocked'])
         self.assertNotEqual(result.exit_code, 0)
         self.assertIn('line 1', result.output)
         path.unlink()

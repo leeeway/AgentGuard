@@ -7,6 +7,10 @@ import re
 import stat
 
 
+SOURCES = ('cli', 'python', 'node')
+DECISIONS = ('allowed', 'warning', 'blocked', 'confirmed')
+
+
 def directory(root):
     from .core import store
     path = store(root) / 'audit'
@@ -41,7 +45,7 @@ def append(path, source, event, decision, rules):
         os.close(fd)
 
 
-def read(root, session, limit):
+def read(root, session, limit, *, sources=(), events=(), decisions=()):
     path = path_for(root, session)
     if path.is_symlink():
         raise ValueError('Audit log must not be a symbolic link')
@@ -53,15 +57,18 @@ def read(root, session, limit):
             try:
                 row = json.loads(line)
                 if (not isinstance(row, dict) or set(row) != {'timestamp', 'pid', 'source', 'event', 'decision', 'rules'}
-                        or row['source'] not in ('cli', 'python', 'node')
-                        or row['decision'] not in ('allowed', 'warning', 'blocked', 'confirmed')
+                        or row['source'] not in SOURCES
+                        or row['decision'] not in DECISIONS
                         or type(row['pid']) is not int or not isinstance(row['rules'], list)
                         or any(type(rule) is not int or rule < 1 for rule in row['rules'])
                         or not isinstance(row['event'], str) or not isinstance(row['timestamp'], str)):
                     raise ValueError('Invalid event')
             except ValueError as exc:
                 raise ValueError(f'Invalid audit event at line {index}') from exc
-            rows.append(row)
+            if ((not sources or row['source'] in sources)
+                    and (not events or row['event'] in events)
+                    and (not decisions or row['decision'] in decisions)):
+                rows.append(row)
     return list(rows)
 
 

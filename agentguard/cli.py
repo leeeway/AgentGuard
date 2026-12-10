@@ -604,14 +604,20 @@ def doctor(as_json):
 @main.command('audit')
 @click.option('--session', help='Full session ID; defaults to the latest retained session.')
 @click.option('--json', 'as_json', is_flag=True, help='Emit recorded decisions as JSON.')
-@click.option('--limit', type=click.IntRange(min=1), default=100, show_default=True)
-def audit_command(session, as_json, limit):
-    """Read the last recorded decisions for a session in chronological order."""
+@click.option('--limit', type=click.IntRange(min=1), default=100, show_default=True,
+              help='Return at most this many matching events.')
+@click.option('--source', 'sources', type=click.Choice(audit.SOURCES), multiple=True,
+              help='Match this event source; repeatable.')
+@click.option('--event', 'events', multiple=True, help='Match this exact event name; repeatable.')
+@click.option('--decision', 'decisions', type=click.Choice(audit.DECISIONS), multiple=True,
+              help='Match this recorded decision; repeatable.')
+def audit_command(session, as_json, limit, sources, events, decisions):
+    """Read the last matching decisions for a session in chronological order."""
     root = Path.cwd()
     core.config(root)
     if session is None:
         session = inspection.select(core.records(root, contents=False))['id']
-    rows = audit.read(root, session, limit)
+    rows = audit.read(root, session, limit, sources=sources, events=events, decisions=decisions)
     if as_json:
         click.echo(json.dumps(rows, ensure_ascii=True))
     elif not rows:
