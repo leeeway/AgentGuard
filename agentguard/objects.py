@@ -129,26 +129,33 @@ def _file_entries(record):
     )
 
 
-def _object_names(history):
+def object_names(history):
+    """Yield content-object IDs referenced by validated manifests."""
     for record in history:
         if format_version(record) >= 2:
             for entry in _file_entries(record):
                 yield entry['object']
 
 
+def verify_object(folder, name):
+    path = object_path(folder, name)
+    with path.open('rb') as stream:
+        checksum, _ = digest_stream(stream)
+    if checksum != name:
+        raise ValueError('Snapshot object checksum mismatch: ' + name)
+
+
 def check_references(root, manifests, *, verify=False):
     """Check each distinct object once, streaming bytes when verifying hashes."""
-    names = set(_object_names(manifests))
+    names = set(object_names(manifests))
     if not names:
         return names
     folder = directory(root)
     for name in sorted(names):
-        path = object_path(folder, name)
         if verify:
-            with path.open('rb') as stream:
-                checksum, _ = digest_stream(stream)
-            if checksum != name:
-                raise ValueError('Snapshot object checksum mismatch: ' + name)
+            verify_object(folder, name)
+        else:
+            object_path(folder, name)
     return names
 
 
@@ -181,7 +188,7 @@ def storage_usage(root):
     history = records(root, contents=False)
     snapshots = snapshot_directory(root)
     manifest_bytes = sum((snapshots / (record['id'] + '.json')).stat().st_size for record in history)
-    references = Counter(_object_names(history))
+    references = Counter(object_names(history))
     legacy_names = set()
     logical_bytes = 0
     for data in _legacy_contents(history):

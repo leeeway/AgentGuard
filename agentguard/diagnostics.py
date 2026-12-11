@@ -41,21 +41,46 @@ def inspect(root):
             add('workspace-lock', 'ok', 'Workspace kernel lock is free.', state=state)
     except (OSError, ValueError) as exc:
         add('workspace-lock', 'error', str(exc), 'Inspect lock file paths without deleting an active workspace.lock.')
+    object_folder = None
+    storage_error = None
     try:
-        objects.directory(root)
+        object_folder = objects.directory(root)
         add('object-storage', 'ok', 'Object storage path is valid; referenced contents are checked below.')
     except (OSError, ValueError) as exc:
-        add('object-storage', 'error', str(exc), 'Inspect the object storage path; do not run garbage collection until repaired.')
+        storage_error = str(exc)
+        add('object-storage', 'error', storage_error, 'Inspect the object storage path; do not run garbage collection until repaired.')
     try:
         paths = sorted(core.snapshot_directory(root).glob('*.json'))
     except (OSError, ValueError) as exc:
         add('snapshot-storage', 'error', str(exc), 'Inspect .agentguard/snapshots.')
         return result(checks)
+    object_errors = {}
+    repair_action = 'Preserve the record and restore missing or damaged data from a trusted backup.'
     for path in paths:
         try:
-            record = core.load_record(root, path)
+            record = core.load_record(root, path, contents=False)
         except (OSError, ValueError) as exc:
-            add('snapshot-integrity', 'error', str(exc), 'Preserve the record and restore missing or damaged data from a trusted backup; no automatic repair was attempted.', path.name)
+            add('snapshot-integrity', 'error', str(exc), repair_action, path.name)
+            continue
+        names = sorted(set(objects.object_names([record])))
+        if names and object_folder is None:
+            add('snapshot-integrity', 'error', storage_error, repair_action, path.name)
+            continue
+
+        issues = []
+        for name in names:
+            if name not in object_errors:
+                try:
+                    objects.verify_object(object_folder, name)
+                    object_errors[name] = None
+                except (OSError, ValueError) as exc:
+                    object_errors[name] = str(exc)
+            message = object_errors[name]
+            if message is not None:
+                issues.append({'object': name, 'message': message})
+        if issues:
+            message = f'Invalid snapshot {path.name}: ' + ', '.join(issue['message'] for issue in issues)
+            add('snapshot-integrity', 'error', message, repair_action, path.name, object_issues=issues)
             continue
         add('snapshot-integrity', 'ok', 'Manifest and referenced contents validated.', session=record['id'])
         if 'after' not in record:

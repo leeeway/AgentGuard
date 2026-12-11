@@ -1,7 +1,10 @@
+import base64
+from collections import Counter
 import json
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 from click.testing import CliRunner
 from agentguard.cli import main
 from agentguard import core, objects
@@ -68,6 +71,47 @@ class Doctor(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertNotIn('PRIVATE_VALUE', json.dumps(report))
         self.assertNotIn('CORRUPT_VALUE', json.dumps(report))
+
+    def test_checks_each_shared_object_once_and_lists_all_issues_by_session(self):
+        self.runner.invoke(main, ['init'])
+        root = Path.cwd()
+        shared_data = b'a' * (2 * 1024 * 1024)
+        missing_data = b'missing object'
+
+        def file_entry(data):
+            return {'kind': 'file', 'mode': 0o644, 'data': base64.b64encode(data).decode('ascii')}
+
+        first, second, legacy = ('0' * 20 + '-' + suffix * 32 for suffix in 'abc')
+        shared_entry = file_entry(shared_data)
+        core.save(root, {'id': first, 'before': {'shared': shared_entry}, 'after': {'shared': shared_entry.copy()}})
+        core.save(root, {'id': second, 'before': {}, 'after': {},
+                         'before_verification': {'shared': shared_entry, 'missing': file_entry(missing_data)}})
+        legacy_path = core.snapshot_directory(root) / (legacy + '.json')
+        legacy_path.write_text(json.dumps({'id': legacy, 'before': {}, 'after': {'old': file_entry(b'legacy')}}))
+        self.assertEqual(self.report()[0], 0)
+
+        shared_id = objects.digest(shared_data)
+        missing_id = objects.digest(missing_data)
+        folder = objects.directory(root)
+        (folder / shared_id).write_bytes(b'b' * len(shared_data))
+        (folder / missing_id).unlink()
+        with patch.object(objects, 'read', side_effect=AssertionError('Unexpected whole-object read')), \
+                patch.object(objects, 'verify_object', wraps=objects.verify_object) as verify, \
+                patch.object(objects, 'digest_stream', wraps=objects.digest_stream) as stream:
+            code, report = self.report()
+        self.assertEqual(code, 1)
+        self.assertEqual(report['errors'], 2)
+        self.assertEqual(Counter(call.args[1] for call in verify.call_args_list), {shared_id: 1, missing_id: 1})
+        self.assertEqual(stream.call_count, 1)
+        integrity = {row['session']: row for row in report['checks'] if row['code'] == 'snapshot-integrity'}
+        self.assertEqual(integrity[legacy]['level'], 'ok')
+        bad_hash, = integrity[first + '.json']['object_issues']
+        self.assertEqual(bad_hash['object'], shared_id)
+        self.assertIn('checksum mismatch', bad_hash['message'])
+        issues = {issue['object']: issue for issue in integrity[second + '.json']['object_issues']}
+        self.assertEqual(set(issues), {shared_id, missing_id})
+        self.assertEqual(issues[shared_id], bad_hash)
+        self.assertIn('Missing or unsafe', issues[missing_id]['message'])
 
     def test_storage_file_instead_of_directory(self):
         self.runner.invoke(main, ['init'])
