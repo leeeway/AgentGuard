@@ -35,10 +35,22 @@ class SelectiveUndo(unittest.TestCase):
         self.assertNotIn('"a"', self.runner.invoke(main, ['status']).output)
         self.assertIn('modified: "a"', self.runner.invoke(main, ['diff']).output)
         Path('a').write_text('later human edit')
+        status = self.runner.invoke(main, ['status', '--json'])
+        self.assertEqual(status.exit_code, 0, status.output)
+        report = json.loads(status.output)
+        self.assertEqual(report['session_count'], 1)
+        self.assertEqual(report['session'], {'id': summary['id'], 'state': 'partially-undone'})
+        [remaining] = report['changes']
+        self.assertEqual((remaining['path'], remaining['change']), ('b', 'modified'))
+        self.assertEqual(remaining['before']['kind'], 'file')
+        self.assertEqual(remaining['after']['kind'], 'file')
+        self.assertNotIn('patch', remaining)
         self.assertEqual(self.runner.invoke(main, ['undo']).exit_code, 0)
         self.assertEqual(Path('a').read_text(), 'later human edit')
         self.assertEqual(Path('b').read_text(), 'before b')
         self.assertTrue(core.records(Path.cwd())[0]['undone'])
+        self.assertEqual(json.loads(self.runner.invoke(main, ['status', '--json']).output),
+                         {'session_count': 1, 'session': None, 'changes': []})
 
     def test_selected_paths_preflight_as_a_group(self):
         self.execute()
@@ -78,6 +90,10 @@ class SelectiveUndo(unittest.TestCase):
             'operation': 'undo', 'session': latest, 'dry_run': False, 'paths': ['new'], 'conflicts': [],
         })
         self.assertFalse(Path('new').exists())
+        status = json.loads(self.runner.invoke(main, ['status', '--json']).output)
+        self.assertEqual(status['session_count'], 2)
+        self.assertEqual(status['session'], {'id': first['session'], 'state': 'complete'})
+        self.assertEqual([row['path'] for row in status['changes']], ['a', 'b'])
         self.assertEqual(Path('a').read_text(), 'agent a')
 
     def test_dry_run_and_invalid_selections(self):

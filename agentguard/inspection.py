@@ -46,6 +46,17 @@ def summary(record):
     }
 
 
+def status_report(history):
+    record = next((record for record in reversed(history) if not record.get('undone')), None)
+    report = {'session_count': len(history), 'session': None, 'changes': []}
+    if record is not None:
+        report['session'] = {'id': record['id'], 'state': _session_state(record)}
+        if 'after' in record:
+            restored = set(record.get('restored_paths', []))
+            report['changes'] = [row for row in diff_report(record)['changes'] if row['path'] not in restored]
+    return report
+
+
 def history_rows(history, *, phase=None, paths=(), subtrees=(), states=(), profile_names=(), failed=False):
     filter_changes = phase is not None or bool(paths or subtrees)
     phase = phase or 'session'

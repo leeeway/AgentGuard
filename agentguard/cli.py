@@ -336,24 +336,21 @@ def redo_command(session, dry_run, as_json, paths, expect_fingerprint):
 
 
 @main.command()
-def status():
-    """Show changes recorded in the latest session."""
+@click.option('--json', 'as_json', is_flag=True, help='Emit the selected session and remaining changes as JSON.')
+def status(as_json):
+    """Show remaining changes from the latest session that has not been fully undone."""
     root = Path.cwd()
     core.config(root)
-    history = core.records(root, contents=False)
-    click.echo(f'Sessions: {len(history)}')
+    report = inspection.status_report(core.records(root, contents=False))
+    if as_json:
+        click.echo(json.dumps(report))
+        return
+    click.echo(f"Sessions: {report['session_count']}")
     click.echo('Protection: launch-command checks; optional Python/Node command hooks; file access checks via --protect-files.')
-    pending = [r for r in history if not r.get('undone')]
-    if pending:
-        record = pending[-1]
-        if 'after' not in record:
-            click.echo('Latest session is running or incomplete.')
-            return
-        for key in core.changes(record['before'], record['after']):
-            if key in record.get('restored_paths', []):
-                continue
-            label = 'added' if key not in record['before'] else 'deleted' if key not in record['after'] else 'modified'
-            click.echo(f'{label}: {json.dumps(key, ensure_ascii=False)}')
+    if report['session'] and report['session']['state'] == 'incomplete':
+        click.echo('Latest session is running or incomplete.')
+    elif report['changes']:
+        click.echo(inspection.format_diff(report), nl=False)
 
 
 @main.command('history')

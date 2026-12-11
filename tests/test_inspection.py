@@ -534,7 +534,7 @@ for path in ('src/nested/file', 'src-extra/file', 'exact'):
             return original_open(path, *args, **kwargs)
 
         commands = [
-            ['history', '--json'], ['status'], ['diff'], ['diff', '--json'], ['audit', '--json'],
+            ['history', '--json'], ['status'], ['status', '--json'], ['diff'], ['diff', '--json'], ['audit', '--json'],
             ['prune', '--dry-run'], ['audit-prune', '--dry-run'],
         ]
         with patch.object(Path, 'open', open_metadata_only):
@@ -596,6 +596,11 @@ Path('binary').write_bytes(bytes([0]))
         row = json.loads(self.runner.invoke(main, ['history', '--json']).output)[0]
         self.assertEqual(row['state'], 'incomplete')
         self.assertIsNone(row['exit_code'])
+        status = self.runner.invoke(main, ['status', '--json'])
+        self.assertEqual(status.exit_code, 0, status.output)
+        self.assertEqual(json.loads(status.output), {
+            'session_count': 1, 'session': {'id': record['id'], 'state': 'incomplete'}, 'changes': [],
+        })
         self.assertNotEqual(self.runner.invoke(main, ['diff']).exit_code, 0)
         compare = self.runner.invoke(main, ['compare', record['id'], record['id'], '--from-snapshot', 'before'])
         self.assertEqual(compare.exit_code, 1, compare.output)
@@ -603,4 +608,6 @@ Path('binary').write_bytes(bytes([0]))
 
     def test_empty_history(self):
         self.assertEqual(self.runner.invoke(main, ['history', '--json']).output, '[]\n')
+        self.assertEqual(json.loads(self.runner.invoke(main, ['status', '--json']).output),
+                         {'session_count': 0, 'session': None, 'changes': []})
         self.assertNotEqual(self.runner.invoke(main, ['diff']).exit_code, 0)
