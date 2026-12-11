@@ -613,6 +613,7 @@ def doctor(as_json):
 
 @main.command('audit')
 @click.option('--session', help='Full session ID; defaults to the latest retained session.')
+@click.option('--all-sessions', is_flag=True, help='Search all available session logs, including archived logs.')
 @click.option('--json', 'as_json', is_flag=True, help='Emit recorded decisions as JSON.')
 @click.option('--limit', type=click.IntRange(min=1), default=100, show_default=True,
               help='Return at most this many matching events.')
@@ -621,13 +622,18 @@ def doctor(as_json):
 @click.option('--event', 'events', multiple=True, help='Match this exact event name; repeatable.')
 @click.option('--decision', 'decisions', type=click.Choice(audit.DECISIONS), multiple=True,
               help='Match this recorded decision; repeatable.')
-def audit_command(session, as_json, limit, sources, events, decisions):
-    """Read the last matching decisions for a session in chronological order."""
+def audit_command(session, all_sessions, as_json, limit, sources, events, decisions):
+    """Read recent recorded decisions, optionally across all session logs."""
+    if all_sessions and session is not None:
+        raise click.UsageError('--all-sessions cannot be combined with --session.')
     root = Path.cwd()
     core.config(root)
-    if session is None:
-        session = inspection.select(core.records(root, contents=False))['id']
-    rows = audit.read(root, session, limit, sources=sources, events=events, decisions=decisions)
+    if all_sessions:
+        rows = audit.read_all(root, limit, sources=sources, events=events, decisions=decisions)
+    else:
+        if session is None:
+            session = inspection.select(core.records(root, contents=False))['id']
+        rows = audit.read(root, session, limit, sources=sources, events=events, decisions=decisions)
     if as_json:
         click.echo(json.dumps(rows, ensure_ascii=True))
     elif not rows:

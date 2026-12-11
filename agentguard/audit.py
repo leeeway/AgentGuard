@@ -9,6 +9,8 @@ import stat
 
 SOURCES = ('cli', 'python', 'node')
 DECISIONS = ('allowed', 'warning', 'blocked', 'confirmed')
+SESSION_ID_PATTERN = r'[0-9]{20}-[0-9a-f]{32}'
+SESSION_LOG = re.compile(SESSION_ID_PATTERN + r'\.jsonl')
 
 
 def directory(root):
@@ -20,7 +22,7 @@ def directory(root):
 
 
 def path_for(root, session):
-    if not re.fullmatch(r'[0-9]{20}-[0-9a-f]{32}', session):
+    if not re.fullmatch(SESSION_ID_PATTERN, session):
         raise ValueError('Invalid audit session identifier')
     return directory(root) / (session + '.jsonl')
 
@@ -47,15 +49,35 @@ def append(path, source, event, decision, rules):
 
 def read(root, session, limit, *, sources=(), events=(), decisions=()):
     path = path_for(root, session)
-    if path.is_symlink():
-        raise ValueError('Audit log must not be a symbolic link')
-    if not path.exists():
+    return list(deque(_matching_rows(path, sources, events, decisions), maxlen=limit))
+
+
+def read_all(root, limit, *, sources=(), events=(), decisions=()):
+    """Read matching events in session ID order, retaining only the last limit rows."""
+    folder = directory(root)
+    try:
+        paths = sorted(folder.iterdir())
+    except FileNotFoundError:
         return []
     rows = deque(maxlen=limit)
-    with path.open() as stream:
+    for path in paths:
+        if SESSION_LOG.fullmatch(path.name):
+            rows.extend({'session': path.stem, **row}
+                        for row in _matching_rows(path, sources, events, decisions))
+    return list(rows)
+
+
+def _matching_rows(path, sources, events, decisions):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return
+    with os.fdopen(fd, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError('Audit session logs must be regular files: ' + path.stem)
         for index, line in enumerate(stream, 1):
             try:
-                row = json.loads(line)
+                row = json.loads(line.decode('utf-8'))
                 if (not isinstance(row, dict) or set(row) != {'timestamp', 'pid', 'source', 'event', 'decision', 'rules'}
                         or row['source'] not in SOURCES
                         or row['decision'] not in DECISIONS
@@ -64,12 +86,11 @@ def read(root, session, limit, *, sources=(), events=(), decisions=()):
                         or not isinstance(row['event'], str) or not isinstance(row['timestamp'], str)):
                     raise ValueError('Invalid event')
             except ValueError as exc:
-                raise ValueError(f'Invalid audit event at line {index}') from exc
+                raise ValueError(f'Invalid audit event at line {index} in session {path.stem}') from exc
             if ((not sources or row['source'] in sources)
                     and (not events or row['event'] in events)
                     and (not decisions or row['decision'] in decisions)):
-                rows.append(row)
-    return list(rows)
+                yield row
 
 
 def prune(root, keep_archived=30, dry_run=False):
@@ -89,7 +110,7 @@ def prune(root, keep_archived=30, dry_run=False):
     ignored = 0
     if folder.exists():
         for path in sorted(folder.iterdir()):
-            if not re.fullmatch(r'[0-9]{20}-[0-9a-f]{32}\.jsonl', path.name):
+            if not SESSION_LOG.fullmatch(path.name):
                 ignored += 1
                 continue
             info = path.lstat()

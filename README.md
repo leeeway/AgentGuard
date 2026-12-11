@@ -450,11 +450,14 @@ agentguard audit --json --limit 20
 agentguard audit --session <完整会话ID>
 agentguard audit --decision blocked --decision warning --limit 20
 agentguard audit --source cli --event verification.1 --json
+agentguard audit --all-sessions --decision blocked --limit 20 --json
 ```
 
 新会话在 `.agentguard/audit/<会话ID>.jsonl` 记录启动检查、实际执行的验证启动，以及启用 Python/Node.js Hook 时的子进程检查事件；启用文件保护后还记录 Python/Node.js 受保护文件访问的阻断事件。每行包含 UTC 时间、PID、来源、事件名、决策和规则编号，不接受或保存命令参数、规则文本、文件内容。CLI 记录所有命中规则，运行时 Hook 记录首个命中规则；无命中记录 allowed。ask 经用户批准的 CLI 启动记录 confirmed，子进程 ask 仍按 blocked 处理。
 
 `audit` 先按 `--source`、`--event`（精确事件名）和 `--decision` 筛选，再按追加顺序输出最后 N 条匹配记录。同一选项重复指定时匹配任一值，同时使用不同选项时须满足每个选项。`--json` 返回数组，没有匹配事件或旧会话没有日志时返回空数组。
+
+`--all-sessions` 搜索全部仍保存的审计日志，包括快照已经裁剪的会话。结果按会话 ID 从旧到新排列，同一会话内按追加顺序排列。`--limit` 对所有匹配事件生效，每条结果包含 `session` 字段。读取损坏日志时会报告会话 ID 和行号。此选项与 `--session` 互斥。
 
 可通过完整 ID 查询已被 max_history 裁剪的会话日志；审计日志单独保留，不会被 gc 或快照裁剪直接删除；可按下文使用 audit-prune 或显式启用自动日志保留策略。文本输出转义终端控制字符。日志文件初始权限为 0600，拒绝符号链接日志路径；日志写入失败会阻止对应的受检查启动，不静默丢弃事件。
 
@@ -731,6 +734,7 @@ max_history = 30
 - [x] 将 tar 或 gzip 归档与原会话快照核对
 - [x] 会话决策审计日志、Python/Node.js Hook 事件与 JSON 查询
 - [x] 按来源、事件名和决策筛选会话审计日志
+- [x] 跨会话筛选审计事件并查询保留的归档日志
 - [x] 审计归档日志保留策略、清理预览与快照关联保护
 - [ ] 更广泛进程事件覆盖
 - [x] 内容寻址去重存储、旧快照兼容与垃圾回收预览

@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -80,6 +81,35 @@ try { cp.execSync('echo FORBIDDEN_PRIVATE_TOKEN'); } catch(e) { if(e.code !== 'A
                          [('python', 'open', 'warning'), ('node', 'spawn', 'blocked')])
         self.assertEqual(self.rows('--session', path.stem, '--event', 'missing'), [])
 
+    def test_all_sessions_applies_global_limit_and_includes_archived_logs(self):
+        root = Path.cwd()
+        self.assertEqual(self.rows('--all-sessions'), [])
+        archived = '0' * 20 + '-' + 'a' * 32
+        retained = '1' * 20 + '-' + 'b' * 32
+        core.save(root, {'id': retained, 'before': {}, 'after': {}})
+
+        latest = audit.initialize(root, retained)
+        audit.append(latest, 'node', 'spawn', 'blocked', [2])
+        audit.append(latest, 'cli', 'launch', 'allowed', [])
+        older = audit.initialize(root, archived)
+        audit.append(older, 'python', 'spawn', 'blocked', [1])
+        audit.append(older, 'python', 'open', 'blocked', [3])
+        (older.parent / 'unmanaged.jsonl').write_text('unmanaged file')
+
+        rows = self.rows('--all-sessions', '--decision', 'blocked', '--limit', '2')
+        self.assertEqual([(row['session'], row['event'], row['rules']) for row in rows],
+                         [(archived, 'open', [3]), (retained, 'spawn', [2])])
+        latest_row = dict(rows[1])
+        del latest_row['session']
+        self.assertEqual(self.rows('--decision', 'blocked'), [latest_row])
+        conflict = self.runner.invoke(main, ['audit', '--all-sessions', '--session', retained])
+        self.assertEqual(conflict.exit_code, 2, conflict.output)
+
+        older.write_bytes(b'\xff\n')
+        corrupt = self.runner.invoke(main, ['audit', '--all-sessions', '--decision', 'blocked', '--limit', '1'])
+        self.assertEqual(corrupt.exit_code, 1, corrupt.output)
+        self.assertIn(f'line 1 in session {archived}', corrupt.output)
+
     def test_corrupt_log_and_symlink_rejected(self):
         self.runner.invoke(main, ['run', '--', sys.executable, '-c', 'pass'])
         path = audit.path_for(Path.cwd(), core.records(Path.cwd())[0]['id'])
@@ -91,7 +121,13 @@ try { cp.execSync('echo FORBIDDEN_PRIVATE_TOKEN'); } catch(e) { if(e.code !== 'A
         Path('outside').write_text('secret')
         path.symlink_to(Path('outside').resolve())
         self.assertNotEqual(self.runner.invoke(main, ['audit']).exit_code, 0)
+        self.assertNotEqual(self.runner.invoke(main, ['audit', '--all-sessions']).exit_code, 0)
         self.assertEqual(Path('outside').read_text(), 'secret')
+        path.unlink()
+        os.mkfifo(path)
+        result = self.runner.invoke(main, ['audit', '--all-sessions'])
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertIn('must be regular files', result.output)
 
     def test_verification_decision_and_recovery_preserve_audit(self):
         import shlex
