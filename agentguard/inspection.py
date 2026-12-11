@@ -6,19 +6,27 @@ import json
 from . import core, objects, retention, validation
 
 
+SESSION_STATES = ('complete', 'incomplete', 'partially-undone', 'undone')
+
+
+def _session_state(record):
+    if record.get('undone'):
+        return 'undone'
+    if 'after' not in record:
+        return 'incomplete'
+    return 'partially-undone' if record.get('restored_paths') else 'complete'
+
+
 def summary(record):
     complete = 'after' in record
     restored = record.get('restored_paths', [])
     remaining = [p for p in core.changes(record['before'], record['after']) if p not in restored] if complete else None
-    state = 'incomplete' if not complete else 'partially-undone' if restored else 'complete'
-    if record.get('undone'):
-        state = 'undone'
     return {
         'id': record['id'],
         'profile': record.get('profile'),
         'pinned': record.get('pinned', False),
         'retention_reasons': retention.reasons(record),
-        'state': state,
+        'state': _session_state(record),
         'redo_paths': core.undone_paths(record),
         'redo_count': record.get('redo_count', 0),
         'restored_paths': record.get('restored_paths', []),
@@ -38,14 +46,20 @@ def summary(record):
     }
 
 
-def history_rows(history, *, phase=None, paths=(), subtrees=()):
-    if phase is None and not (paths or subtrees):
-        yield from map(summary, history)
-        return
-
+def history_rows(history, *, phase=None, paths=(), subtrees=(), states=(), profile_names=(), failed=False):
+    filter_changes = phase is not None or bool(paths or subtrees)
     phase = phase or 'session'
     matches = _path_filter(paths, subtrees)
     for record in history:
+        if states and _session_state(record) not in states:
+            continue
+        if profile_names and record.get('profile') not in profile_names:
+            continue
+        if failed and record.get('exit_code') in (None, 0):
+            continue
+        if not filter_changes:
+            yield summary(record)
+            continue
         try:
             before, after = _phase_manifests(record, phase)
         except ValueError:

@@ -359,21 +359,27 @@ def status():
 @main.command('history')
 @click.option('--json', 'as_json', is_flag=True, help='Emit machine-readable session metadata.')
 @click.option('--limit', type=click.IntRange(min=1), default=20, show_default=True)
+@click.option('--state', 'states', type=click.Choice(inspection.SESSION_STATES), multiple=True,
+              help='Match this recorded session state; repeatable.')
+@click.option('--profile', 'profile_names', multiple=True, help='Match this recorded profile name; repeatable.')
+@click.option('--failed', is_flag=True, help='Only show sessions with a recorded nonzero exit code.')
 @click.option('--phase', type=click.Choice(PHASE_CHOICES), help='Only show sessions with changes in this phase.')
 @click.option('--path', 'paths', multiple=True, help='Match changes to this exact workspace-relative path; repeatable.')
 @click.option('--under', 'subtrees', multiple=True, metavar='DIR', help='Match changes in this directory or its descendants; repeatable.')
-def history_command(as_json, limit, phase, paths, subtrees):
+def history_command(as_json, limit, phase, paths, subtrees, states, profile_names, failed):
     """List recorded sessions, newest first, including undone sessions."""
     root = Path.cwd()
     core.config(root)
     history = core.records(root, contents=False)
-    matches = inspection.history_rows(reversed(history), phase=phase, paths=paths, subtrees=subtrees)
+    matches = inspection.history_rows(reversed(history), phase=phase, paths=paths, subtrees=subtrees,
+                                      states=states, profile_names=profile_names, failed=failed)
     rows = list(islice(matches, limit))
     if as_json:
         click.echo(json.dumps(rows, ensure_ascii=False))
         return
     if not rows:
-        click.echo('No matching sessions.' if phase or paths or subtrees else 'No recorded sessions.')
+        filtered = any((phase, paths, subtrees, states, profile_names, failed))
+        click.echo('No matching sessions.' if filtered else 'No recorded sessions.')
     for row in rows:
         code = row['exit_code'] if row['exit_code'] is not None else 'unknown'
         changed = row['changed_paths'] if row['changed_paths'] is not None else 'unknown'

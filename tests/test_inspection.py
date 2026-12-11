@@ -64,6 +64,42 @@ class Inspection(unittest.TestCase):
         self.assertEqual(invalid.exit_code, 1, invalid.output)
         self.assertIn('workspace-relative path', invalid.output)
 
+    def test_history_combines_state_profile_and_failure_filters_with_path_filters(self):
+        root = Path.cwd()
+        config = root / '.agentguard/config.toml'
+        config.write_text('[profiles.ci]\n[profiles.other]\n')
+        Path('src').mkdir()
+        script = "from pathlib import Path; Path('src/file').write_text('recorded'); raise SystemExit(7)"
+        result = self.runner.invoke(main, ['run', '--profile', 'ci', '--', sys.executable, '-c', script])
+        self.assertEqual(result.exit_code, 7, result.output)
+        failed = core.load_session_manifest(root)['id']
+        undone = self.runner.invoke(main, ['undo'])
+        self.assertEqual(undone.exit_code, 0, undone.output)
+
+        result = self.runner.invoke(main, ['run', '--profile', 'ci', '--', sys.executable, '-c', 'pass'])
+        self.assertEqual(result.exit_code, 0, result.output)
+        result = self.runner.invoke(main, ['run', '--profile', 'other', '--', sys.executable, '-c', script])
+        self.assertEqual(result.exit_code, 7, result.output)
+        other = core.load_session_manifest(root)['id']
+        incomplete = '9' * 20 + '-' + 'a' * 32
+        core.save(root, {'id': incomplete, 'before': {}, 'profile': 'ci'})
+        config.write_text('')
+
+        def rows(*options):
+            result = self.runner.invoke(main, ['history', '--json', *options])
+            self.assertEqual(result.exit_code, 0, result.output)
+            return json.loads(result.output)
+
+        with patch.object(objects, 'read', side_effect=AssertionError('Unexpected object read')):
+            [match] = rows('--failed', '--profile', 'ci', '--state', 'undone', '--under', 'src', '--limit', '1')
+            self.assertEqual(match['id'], failed)
+            self.assertEqual(match['matched_paths'], ['src/file'])
+            self.assertEqual([r['id'] for r in rows('--state', 'incomplete', '--state', 'undone')],
+                             [incomplete, failed])
+            self.assertEqual([r['id'] for r in rows('--failed', '--profile', 'ci', '--profile', 'other')],
+                             [other, failed])
+            self.assertEqual(rows('--failed', '--state', 'incomplete'), [])
+
     def test_diff_contents_are_opt_in_and_use_recorded_data(self):
         Path('a').write_text('before\n')
         self.run_script("from pathlib import Path; Path('a').write_text('SECRET_AFTER\\n')")

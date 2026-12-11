@@ -285,6 +285,8 @@ agentguard run --python-hooks --node-hooks --protect-files -- node agent_worker.
 ```bash
 agentguard history                  # 最近 20 次会话，最新优先
 agentguard history --json --limit 5  # 机器可读元数据
+agentguard history --failed --profile ci --limit 5
+agentguard history --state incomplete --state partially-undone
 agentguard history --json --path src/main.py --under tests --limit 5
 agentguard history --phase verification --under dist
 agentguard diff                      # 最近一次会话，包括已撤销会话
@@ -295,6 +297,8 @@ agentguard diff --under src --path pyproject.toml --exit-code
 ```
 
 历史记录包括会话 ID、状态（complete / incomplete / partially-undone / undone）、UTC 开始与结束时间、退出码、启用的 Hook 和变更路径数量。旧快照缺少的元数据显示为空；没有成功取得进程退出状态时，退出码显示 unknown。只记录会话元数据，不保存启动命令参数。普通历史随 `max_history` 裁剪，固定及待处理恢复会话不计入该数量。
+
+`history --failed` 仅匹配已记录的非零退出码，包括验证失败及随后已撤销的会话。`--state` 和 `--profile` 可以重复指定，同一选项匹配任一值，不同选项的条件需同时满足。Profile 名称按历史记录精确匹配，删除或重命名当前配置中的 Profile 后仍可查询原名称。这些选项可与路径和阶段筛选组合，`--limit` 在所有筛选完成后生效。
 
 历史筛选支持可重复的精确路径 `--path` 和目录范围 `--under`，命中任一范围就会纳入结果。默认按整个会话的净差异筛选，`--phase agent` 或 `--phase verification` 则查看对应阶段。仅显式指定阶段时，列出该阶段有变更的会话。筛选沿用 `diff --phase` 的快照要求，跳过该阶段不可比较的会话。结果包含已撤销的会话，`--limit` 在筛选后生效。JSON 的 `matched_phase` 和 `matched_paths` 给出匹配阶段和路径。
 
@@ -712,6 +716,7 @@ max_history = 30
 - [x] 验证超时、进程组清理和超时审计
 - [x] 会话历史、JSON 元数据与按路径查看文本差异
 - [x] 按文件、目录和执行阶段检索会话历史
+- [x] 按状态、Profile 和失败结果筛选会话历史
 - [x] 基于清单的历史查询、按需读取差异正文与去重校验
 - [x] 跨会话和阶段比较保存的快照
 - [x] 快照差异与跨会话比较的目录筛选和 CI 差异退出码
