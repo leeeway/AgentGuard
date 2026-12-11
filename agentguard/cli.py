@@ -546,14 +546,19 @@ def storage_command(as_json):
 
 @main.command('gc')
 @click.option('--dry-run', is_flag=True, help='Preview unreferenced content without deleting it.')
-def garbage_collect(dry_run):
+@click.option('--json', 'as_json', is_flag=True, help='Emit candidate object IDs and sizes as JSON.')
+@click.option('--expect-fingerprint', help='Require the object collection plan to match a previous JSON preview.')
+def garbage_collect(dry_run, as_json, expect_fingerprint):
     """Remove content objects no longer referenced by retained sessions."""
     root = Path.cwd()
     core.config(root)
     with workspace_lock(core.store(root)):
-        count, size = objects.collect(root, dry_run=dry_run)
-    action = 'Would remove' if dry_run else 'Removed'
-    click.echo(f'{action} {count} unreferenced objects ({size} bytes).')
+        report = objects.collect_report(root, dry_run=dry_run, expect_fingerprint=expect_fingerprint)
+    if as_json:
+        click.echo(json.dumps(report))
+    else:
+        action = 'Would remove' if dry_run else 'Removed'
+        click.echo(f"{action} {len(report['candidates'])} unreferenced objects ({report['candidate_bytes']} bytes).")
 
 
 @main.command('check', context_settings={'ignore_unknown_options': True})

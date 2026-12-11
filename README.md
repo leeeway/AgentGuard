@@ -436,12 +436,16 @@ agentguard gc --dry-run              # 再检查可释放的内容对象
 agentguard storage        # 查看快照清单、保留对象和可回收对象的大小
 agentguard storage --json
 agentguard gc --dry-run   # 预览无引用对象数量与可释放字节数
+agentguard gc --dry-run --json
+agentguard gc --expect-fingerprint "$GC_FINGERPRINT"
 agentguard gc             # 删除无引用内容对象
 ```
 
 `storage` 统计当前保留的快照和对象，并与 GC 共用引用规则，包括旧快照和验证前检查点。JSON 的 `snapshots.logical_file_bytes` 累计每份快照中的文件大小，重复引用也计入。`total_bytes` 汇总清单和对象的文件字节数，排除审计日志、临时文件及文件系统分配开销。`objects.reclaimable` 给出当前无引用对象的数量和大小。
 
 统计期间持有工作区锁。新版快照的对象大小取自文件元数据，旧版快照从清单计算内嵌文件大小。报告会检查引用对象是否存在。可用 `gc --dry-run` 核验哈希并确认回收范围。
+
+`gc --dry-run --json` 返回每个候选对象的 ID 和字节数、合计字节数以及 `fingerprint`。执行时传入 `--expect-fingerprint`，会在持锁状态下重新验证快照引用并核对候选清单。如果对象 ID 或大小有变化，命令会在删除前退出并提示重新预览。正式回收也可通过 `--json` 输出已处理的对象和数量。
 
 `snapshots.max_history` 裁剪会话清单后，内容对象保留至显式执行 `gc`。垃圾回收与运行、撤销共用工作区锁，先读取并校验所有保留会话，再删除不被引用的对象。已撤销会话仍可用于差异审计，因此它们引用的内容会保留。存在损坏清单、丢失对象或哈希不匹配时停止清理，不自动修复或丢弃历史。
 
@@ -744,6 +748,7 @@ max_history = 30
 - [x] 审计归档日志保留策略、清理预览与快照关联保护
 - [ ] 更广泛进程事件覆盖
 - [x] 内容寻址去重存储、旧快照兼容与垃圾回收预览
+- [x] 垃圾回收 JSON 清单与执行前预览指纹校验
 - [x] 快照存储统计、逻辑文件大小与可回收字节数
 - [x] 会话固定、恢复数据保护与历史裁剪预览
 - [x] 历史裁剪执行前校验预览指纹

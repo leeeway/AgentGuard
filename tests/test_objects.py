@@ -123,12 +123,55 @@ class ObjectStore(unittest.TestCase):
         self.assertEqual(self.runner.invoke(main, ['undo']).exit_code, 0)
         self.assertEqual(Path('a').read_text(), 'second')
 
+    def test_gc_fingerprint_binds_candidate_ids_and_sizes(self):
+        root = Path.cwd()
+        folder = objects.directory(root)
+        first = objects.write(root, b'first')
+
+        def preview():
+            result = self.runner.invoke(main, ['gc', '--dry-run', '--json'])
+            self.assertEqual(result.exit_code, 0, result.output)
+            return json.loads(result.output)
+
+        initial = preview()
+        self.assertEqual(initial['candidates'], [{'object': first, 'bytes': 5}])
+        self.assertEqual(initial['candidate_bytes'], 5)
+        self.assertEqual(initial['removed_count'], 0)
+        self.assertTrue(initial['dry_run'])
+        self.assertRegex(initial['fingerprint'], '^[0-9a-f]{64}$')
+        self.assertEqual(preview(), initial)
+
+        (folder / first).unlink()
+        second = objects.write(root, b'other')
+        stale = self.runner.invoke(main, ['gc', '--expect-fingerprint', initial['fingerprint']])
+        self.assertEqual(stale.exit_code, 1, stale.output)
+        self.assertIn('GC fingerprint changed', stale.output)
+        self.assertTrue((folder / second).exists())
+
+        updated = preview()
+        self.assertEqual(updated['candidate_bytes'], initial['candidate_bytes'])
+        (folder / second).write_bytes(b'other plus')
+        stale = self.runner.invoke(main, ['gc', '--expect-fingerprint', updated['fingerprint']])
+        self.assertEqual(stale.exit_code, 1, stale.output)
+        self.assertTrue((folder / second).exists())
+
+        result = self.runner.invoke(main, ['gc', '--json', '--expect-fingerprint', preview()['fingerprint']])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(json.loads(result.output), {
+            'candidates': [{'object': second, 'bytes': 10}], 'candidate_bytes': 10,
+            'dry_run': False, 'removed_count': 1,
+        })
+        self.assertFalse((folder / second).exists())
+
     def test_corrupt_object_prevents_undo_and_gc(self):
         Path('a').write_text('before')
         self.run_script("from pathlib import Path; Path('a').write_text('after')")
         unused = objects.write(Path.cwd(), b'unreferenced')
+        preview = self.runner.invoke(main, ['gc', '--dry-run', '--json'])
+        self.assertEqual(preview.exit_code, 0, preview.output)
+        fingerprint = json.loads(preview.output)['fingerprint']
         (Path('.agentguard/objects') / objects.digest(b'before')).write_bytes(b'corrupt')
-        for command in (['undo'], ['gc']):
+        for command in (['undo'], ['gc'], ['gc', '--expect-fingerprint', fingerprint]):
             result = self.runner.invoke(main, command)
             self.assertNotEqual(result.exit_code, 0)
             self.assertIn('checksum mismatch', result.output)

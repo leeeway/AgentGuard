@@ -219,12 +219,28 @@ def storage_usage(root):
 
 
 def collect(root, dry_run=True):
+    """Collect unreferenced objects and return their count and total size."""
+    report = collect_report(root, dry_run=dry_run)
+    return len(report['candidates']), report['candidate_bytes']
+
+
+def collect_report(root, dry_run=True, *, expect_fingerprint=None):
+    """Plan or apply object collection while the caller holds the workspace lock."""
     from .core import records
     history = records(root, contents=False)
     referenced = check_references(root, history, verify=True)
     referenced.update(digest(data) for data in _legacy_contents(history))
     candidates = [(path, _object_size(path)) for path in _object_paths(root) if path.name not in referenced]
+    entries = [{'object': path.name, 'bytes': size} for path, size in candidates]
+    report = {'candidates': entries, 'candidate_bytes': sum(size for _, size in candidates),
+              'dry_run': dry_run, 'removed_count': 0 if dry_run else len(candidates)}
+    if dry_run or expect_fingerprint is not None:
+        current = fingerprint({'operation': 'gc', 'candidates': entries})
+        if expect_fingerprint is not None and current != expect_fingerprint:
+            raise ValueError('GC fingerprint changed. Run gc --dry-run --json to preview again.')
+        if dry_run:
+            report['fingerprint'] = current
     if not dry_run:
         for path, _ in candidates:
             path.unlink()
-    return len(candidates), sum(size for _, size in candidates)
+    return report
