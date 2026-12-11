@@ -417,6 +417,7 @@ agentguard pin --session <完整会话ID>
 agentguard unpin --session <完整会话ID>
 agentguard prune --dry-run           # 预览超出 max_history 的普通会话
 agentguard prune --dry-run --json    # 包括受保护会话及保留原因
+agentguard prune --expect-fingerprint "$PRUNE_FINGERPRINT"
 agentguard prune                     # 删除候选会话清单
 agentguard gc --dry-run              # 再检查可释放的内容对象
 ```
@@ -424,6 +425,8 @@ agentguard gc --dry-run              # 再检查可释放的内容对象
 运行结束后的自动裁剪和 `prune` 使用相同策略：`snapshots.max_history` 限制未受保护的普通会话数量（按会话 ID 从旧到新排序），额外保留 pinned、incomplete、尚未完全撤销的部分恢复会话，以及 automatic_rollback 为 pending/failed 且尚未完全撤销的会话。已完全撤销的失败恢复会话重新参与普通裁剪。实际保留总数因此可能超过 max_history。
 
 `pin/unpin` 默认选择最新保留会话，可使用完整 ID 指定，也可对已撤销会话固定以便审计。取消固定不会立即清理，下一次运行或显式 prune 才会裁剪；它也不会解除 incomplete、部分恢复或未完成自动恢复的保护。`history --json` 增加 pinned 和 retention_reasons，文本历史显示 pinned 状态。旧记录默认未固定。
+
+`prune --dry-run --json` 返回 `fingerprint`。可将该值传给 `prune --expect-fingerprint`，执行时持锁重新计算并核对保留上限、候选会话、保留会话及其保护原因。如果计划变化，命令会在删除会话清单前退出，并提示重新预览。计划匹配后仍会校验快照内容。
 
 有裁剪候选时，`prune` 在删除前校验所有清单引用的内容，每个不同的对象分块读取一次。发现损坏时停止删除。多份清单的删除不是原子事务，删除阶段的 I/O 错误可能导致部分裁剪。操作与运行、撤销、GC 共用工作区锁；预览也需取得锁，但不删除会话或改动源码。它不自动删除内容对象或审计日志；后续 gc 只释放已无保留会话引用的对象。固定并不绕过撤销冲突检查，也不提供跳过中间会话直接覆盖工作区的能力。升级前的版本不认识这些保留标志，请勿用旧版裁剪需要保留的会话。
 
@@ -743,6 +746,7 @@ max_history = 30
 - [x] 内容寻址去重存储、旧快照兼容与垃圾回收预览
 - [x] 快照存储统计、逻辑文件大小与可回收字节数
 - [x] 会话固定、恢复数据保护与历史裁剪预览
+- [x] 历史裁剪执行前校验预览指纹
 - [x] 快照容量预检、单文件及总量预算
 - [x] 快照排除规则、会话范围保存及撤销冲突保护
 - [x] 只读健康诊断、多快照完整性报告和处理建议

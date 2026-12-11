@@ -3,6 +3,7 @@ import base64
 from collections import Counter
 import copy
 import hashlib
+import json
 import os
 import re
 import stat
@@ -23,6 +24,11 @@ def directory(root):
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def fingerprint(payload):
+    """Hash a JSON report or plan using a deterministic representation."""
+    return digest(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode('ascii'))
 
 
 def digest_stream(stream, *, max_bytes=None):

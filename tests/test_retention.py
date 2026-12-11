@@ -79,6 +79,41 @@ class SessionRetention(unittest.TestCase):
         self.assertNotIn(eligible['id'], self.ids())
         self.assertTrue(all(r['id'] in self.ids() for r in (incomplete, partial, failed, pending, pinned)))
 
+    def test_prune_rejects_stale_preview_after_pin_or_limit_change(self):
+        first, second, third = (self.record(i)['id'] for i in (1, 2, 3))
+
+        def preview():
+            result = self.runner.invoke(main, ['prune', '--dry-run', '--json'])
+            self.assertEqual(result.exit_code, 0, result.output)
+            plan = json.loads(result.output)
+            self.assertRegex(plan['fingerprint'], '^[0-9a-f]{64}$')
+            return plan
+
+        plan = preview()
+        self.assertEqual(plan['candidates'], [first, second])
+        self.assertEqual(preview()['fingerprint'], plan['fingerprint'])
+        pin = self.runner.invoke(main, ['pin', '--session', first])
+        self.assertEqual(pin.exit_code, 0, pin.output)
+        stale = self.runner.invoke(main, ['prune', '--expect-fingerprint', plan['fingerprint']])
+        self.assertEqual(stale.exit_code, 1, stale.output)
+        self.assertIn('Prune fingerprint changed', stale.output)
+        self.assertEqual(self.ids(), [first, second, third])
+
+        pinned_plan = preview()
+        self.assertEqual(pinned_plan['candidates'], [second])
+        config = Path('.agentguard/config.toml')
+        original = config.read_text()
+        config.write_text(original.replace('max_history = 1', 'max_history = 2'))
+        stale = self.runner.invoke(main, ['prune', '--expect-fingerprint', pinned_plan['fingerprint']])
+        self.assertEqual(stale.exit_code, 1, stale.output)
+        self.assertEqual(self.ids(), [first, second, third])
+
+        config.write_text(original)
+        result = self.runner.invoke(main, ['prune', '--expect-fingerprint', preview()['fingerprint'], '--json'])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(json.loads(result.output)['removed_count'], 1)
+        self.assertEqual(self.ids(), [first, third])
+
     def test_automatic_history_pruning_uses_same_policy(self):
         pinned = self.record(1, pinned=True)
         incomplete = {'id': f'{2:020d}-' + f'{2:032x}', 'before': {}}
@@ -112,10 +147,13 @@ class SessionRetention(unittest.TestCase):
     def test_corruption_stops_pruning_before_any_deletion(self):
         for index in (1, 2, 3):
             self.record(index)
+        preview = self.runner.invoke(main, ['prune', '--dry-run', '--json'])
+        self.assertEqual(preview.exit_code, 0, preview.output)
+        fingerprint = json.loads(preview.output)['fingerprint']
         damaged = Path('.agentguard/objects') / objects.digest(b'content3')
         damaged.write_bytes(b'corrupt')
         paths = set(Path('.agentguard/snapshots').iterdir())
-        result = self.runner.invoke(main, ['prune'])
+        result = self.runner.invoke(main, ['prune', '--expect-fingerprint', fingerprint])
         self.assertEqual(result.exit_code, 1)
         self.assertIn('checksum mismatch', result.output)
         self.assertEqual(set(Path('.agentguard/snapshots').iterdir()), paths)

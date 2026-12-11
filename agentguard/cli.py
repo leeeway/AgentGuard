@@ -685,12 +685,14 @@ def unpin_command(session):
 @main.command('prune')
 @click.option('--dry-run', is_flag=True, help='Preview session manifests that exceed the history limit.')
 @click.option('--json', 'as_json', is_flag=True, help='Emit candidates and protected sessions with reasons.')
-def prune_command(dry_run, as_json):
+@click.option('--expect-fingerprint', help='Require the prune plan to match a previous JSON preview.')
+def prune_command(dry_run, as_json, expect_fingerprint):
     """Trim ordinary session manifests; retain pinned and unresolved sessions."""
     root = Path.cwd()
     settings = core.config(root)
     with workspace_lock(core.store(root)):
-        report = retention.prune(root, settings.get('snapshots', {}).get('max_history', 30), dry_run)
+        report = retention.prune(root, settings.get('snapshots', {}).get('max_history', 30), dry_run,
+                                 expect_fingerprint=expect_fingerprint)
     if as_json:
         click.echo(json.dumps(report))
     else:
