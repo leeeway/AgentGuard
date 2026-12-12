@@ -19,8 +19,8 @@ class Doctor(unittest.TestCase):
     def tearDown(self):
         self.context.__exit__(None, None, None)
 
-    def report(self):
-        response = self.runner.invoke(main, ['doctor', '--json'])
+    def report(self, *options):
+        response = self.runner.invoke(main, ['doctor', '--json', *options])
         return response.exit_code, json.loads(response.output)
 
     def test_uninitialized_does_not_create_files(self):
@@ -61,6 +61,34 @@ class Doctor(unittest.TestCase):
         code, report = self.report()
         self.assertEqual(code, 3)
         self.assertTrue(any(c['code'] == 'incomplete-session' for c in report['checks']))
+
+    def test_session_scope_checks_selected_objects_and_reports_missing_sessions(self):
+        self.runner.invoke(main, ['init'])
+        root = Path.cwd()
+        healthy, damaged, missing = ('0' * 20 + '-' + letter * 32 for letter in 'abc')
+        for session, data in ((healthy, b'healthy'), (damaged, b'damaged')):
+            entry = {'kind': 'file', 'mode': 0o644, 'data': base64.b64encode(data).decode('ascii')}
+            core.save(root, {'id': session, 'before': {}, 'after': {'file': entry}})
+        folder = objects.directory(root)
+        (folder / objects.digest(b'damaged')).write_bytes(b'corrupt')
+
+        with patch.object(objects, 'verify_object', wraps=objects.verify_object) as verify:
+            code, report = self.report('--session', healthy, '--session', healthy)
+        self.assertEqual(code, 0)
+        verify.assert_called_once_with(folder, objects.digest(b'healthy'))
+        self.assertTrue({'configuration', 'workspace-lock', 'object-storage'} <= {row['code'] for row in report['checks']})
+
+        code, report = self.report('--session', healthy, '--session', missing, '--session', damaged)
+        self.assertEqual(code, 1)
+        self.assertEqual(report['errors'], 2)
+        self.assertEqual([(row['code'], row['level'], row['session']) for row in report['checks'] if 'session' in row], [
+            ('snapshot-integrity', 'ok', healthy),
+            ('snapshot-integrity', 'error', damaged + '.json'),
+            ('snapshot-not-found', 'error', missing),
+        ])
+        invalid = self.runner.invoke(main, ['doctor', '--session', '../config'])
+        self.assertEqual(invalid.exit_code, 1, invalid.output)
+        self.assertIn('Invalid snapshot identifier', invalid.output)
 
     def test_checksum_error_without_disclosing_contents(self):
         self.runner.invoke(main, ['init'])

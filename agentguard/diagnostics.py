@@ -1,8 +1,10 @@
 """Read-only health checks; never repair, delete locks, or disclose file contents."""
-from . import core, objects, locking
+from . import core, objects, locking, validation
 
 
-def inspect(root):
+def inspect(root, *, sessions=()):
+    for session in sessions:
+        validation.session_id(session)
     checks = []
     def add(code, level, message, action=None, session=None, **details):
         row = {'code': code, 'level': level, 'message': message}
@@ -50,7 +52,11 @@ def inspect(root):
         storage_error = str(exc)
         add('object-storage', 'error', storage_error, 'Inspect the object storage path; do not run garbage collection until repaired.')
     try:
-        paths = sorted(core.snapshot_directory(root).glob('*.json'))
+        snapshot_folder = core.snapshot_directory(root)
+        if sessions:
+            paths = [snapshot_folder / (session + '.json') for session in sorted(set(sessions))]
+        else:
+            paths = sorted(snapshot_folder.glob('*.json'))
     except (OSError, ValueError) as exc:
         add('snapshot-storage', 'error', str(exc), 'Inspect .agentguard/snapshots.')
         return result(checks)
@@ -58,7 +64,16 @@ def inspect(root):
     repair_action = 'Preserve the record and restore missing or damaged data from a trusted backup.'
     for path in paths:
         try:
+            if sessions:
+                path.lstat()
             record = core.load_record(root, path, contents=False)
+        except FileNotFoundError as exc:
+            if sessions:
+                add('snapshot-not-found', 'error', 'Requested session is not retained.',
+                    'Use agentguard history to list retained sessions.', path.stem)
+            else:
+                add('snapshot-integrity', 'error', str(exc), repair_action, path.name)
+            continue
         except (OSError, ValueError) as exc:
             add('snapshot-integrity', 'error', str(exc), repair_action, path.name)
             continue
