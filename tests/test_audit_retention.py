@@ -60,6 +60,42 @@ class AuditRetention(unittest.TestCase):
         self.assertTrue(incomplete_path.exists())
         self.assertEqual(len(core.records(Path.cwd())), 4)
 
+    def test_fingerprint_rejects_changes_to_log_size_snapshot_link_and_keep_limit(self):
+        session, old = self.log(1)
+        _, other = self.log(2)
+        keep = ['--keep', '0']
+        original = self.plan(*keep)['fingerprint']
+        self.assertRegex(original, '^[0-9a-f]{64}$')
+        self.assertEqual(self.plan(*keep)['fingerprint'], original)
+
+        def assert_stale(fingerprint, *options):
+            result = self.runner.invoke(main, ['audit-prune', *options, '--expect-fingerprint', fingerprint])
+            self.assertEqual(result.exit_code, 1, result.output)
+            self.assertIn('Audit prune fingerprint changed', result.output)
+            self.assertTrue(old.exists())
+            self.assertTrue(other.exists())
+
+        audit.append(old, 'cli', 'verification.1', 'allowed', [])
+        assert_stale(original, *keep)
+        grown = self.plan(*keep)['fingerprint']
+        core.save(Path.cwd(), {'id': session, 'before': {}, 'after': {}})
+        assert_stale(grown, *keep)
+        current = self.plan(*keep)['fingerprint']
+        assert_stale(current, '--keep', '1')
+
+        original_open = Path.open
+
+        def open_metadata_only(path, *args, **kwargs):
+            self.assertNotEqual(path.suffix, '.jsonl', 'Opened an audit log during pruning')
+            return original_open(path, *args, **kwargs)
+
+        with patch.object(Path, 'open', open_metadata_only):
+            result = self.runner.invoke(main, ['audit-prune', *keep, '--expect-fingerprint', current, '--json'])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(json.loads(result.output)['removed_count'], 1)
+        self.assertTrue(old.exists())
+        self.assertFalse(other.exists())
+
     def test_default_keeps_30_archived_logs_and_ignores_unknown_files(self):
         logs = [self.log(i) for i in range(1, 33)]
         extra = Path('.agentguard/audit/notes.jsonl')

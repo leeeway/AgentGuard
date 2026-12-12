@@ -712,14 +712,15 @@ def prune_command(dry_run, as_json, expect_fingerprint):
 @click.option('--keep', 'keep_archived', type=click.IntRange(min=0), help='Keep this many newest archived logs; config or 30 by default.')
 @click.option('--dry-run', is_flag=True, help='Preview old archived logs without deleting them.')
 @click.option('--json', 'as_json', is_flag=True, help='Emit candidate bytes and retained session logs as JSON.')
-def audit_prune_command(keep_archived, dry_run, as_json):
+@click.option('--expect-fingerprint', help='Require the audit prune plan to match a previous JSON preview.')
+def audit_prune_command(keep_archived, dry_run, as_json, expect_fingerprint):
     """Trim archived audit logs, preserving every retained snapshot's log."""
     root = Path.cwd()
     settings = core.config(root)
     if keep_archived is None:
         keep_archived = settings.get('audit', {}).get('max_archived_sessions', 30)
     with workspace_lock(core.store(root)):
-        report = audit.prune(root, keep_archived, dry_run)
+        report = audit.prune(root, keep_archived, dry_run, expect_fingerprint=expect_fingerprint)
     if as_json:
         click.echo(json.dumps(report))
     else:

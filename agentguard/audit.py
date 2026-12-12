@@ -93,13 +93,13 @@ def _matching_rows(path, sources, events, decisions):
                 yield row
 
 
-def prune(root, keep_archived=30, dry_run=False):
+def prune(root, keep_archived=30, dry_run=False, *, expect_fingerprint=None):
     """Keep all snapshot-linked logs and the newest N archived session logs.
 
     Caller must hold the workspace lock. Log payloads are never read here.
     """
     from .core import records
-    from .objects import check_references
+    from .objects import check_references, fingerprint
     if type(keep_archived) is not int or keep_archived < 0:
         raise ValueError('Audit archive retention must be a nonnegative integer')
     # Invalid snapshots must not turn linked logs into deletion candidates.
@@ -120,11 +120,17 @@ def prune(root, keep_archived=30, dry_run=False):
             (linked if path.stem in referenced else archived).append(item)
     candidates = archived[:-keep_archived] if keep_archived else archived
     retained = archived[-keep_archived:] if keep_archived else []
+    report = {'keep_archived': keep_archived, 'candidates': candidates,
+              'snapshot_linked': linked, 'retained_archived': retained}
+    if dry_run or expect_fingerprint is not None:
+        current = fingerprint({'operation': 'audit-prune', **report})
+        if expect_fingerprint is not None and current != expect_fingerprint:
+            raise ValueError('Audit prune fingerprint changed. Run audit-prune --dry-run --json to preview again.')
+        if dry_run:
+            report['fingerprint'] = current
     if candidates and not dry_run:
         check_references(root, history, verify=True)
         for item in candidates:
             (folder / (item['session'] + '.jsonl')).unlink()
-    return {'keep_archived': keep_archived, 'dry_run': dry_run,
-            'candidates': candidates, 'candidate_bytes': sum(item['bytes'] for item in candidates),
-            'snapshot_linked': linked, 'retained_archived': retained,
-            'ignored_entries': ignored, 'removed_count': 0 if dry_run else len(candidates)}
+    return dict(report, dry_run=dry_run, candidate_bytes=sum(item['bytes'] for item in candidates),
+                ignored_entries=ignored, removed_count=0 if dry_run else len(candidates))

@@ -476,11 +476,14 @@ agentguard audit --all-sessions --decision blocked --limit 20 --json
 
 ```bash
 agentguard audit-prune --dry-run --json  # 预览日志数量和可释放字节
+agentguard audit-prune --expect-fingerprint "$AUDIT_PRUNE_FINGERPRINT"
 agentguard audit-prune --keep 30         # 额外保留最新 30 份归档日志
 agentguard audit-prune --keep 0          # 仅保留仍有关联快照的会话日志
 ```
 
 “归档日志”指会话快照清单已不再保留的日志。清理始终保留**全部仍有关联快照的日志**，包括普通、固定、未完成和恢复失败会话；keep 只限制额外归档日志数量，按会话 ID 先后排序，不限制总字节数。显式命令未传 --keep 时，采用下述配置；未配置则默认 30。JSON 输出包含候选日志、字节数、快照关联日志和额外保留归档日志。
+
+`audit-prune --dry-run --json` 返回 `fingerprint`。正式执行时使用相同的 `--keep` 设置，并传入 `--expect-fingerprint`，即可在持锁状态下核对保留数量、日志的会话归属和大小。计划变化时，命令会在删除前退出并提示重新预览。
 
 可选自动策略：
 
@@ -746,6 +749,7 @@ max_history = 30
 - [x] 按来源、事件名和决策筛选会话审计日志
 - [x] 跨会话筛选审计事件并查询保留的归档日志
 - [x] 审计归档日志保留策略、清理预览与快照关联保护
+- [x] 审计归档清理执行前校验预览指纹
 - [ ] 更广泛进程事件覆盖
 - [x] 内容寻址去重存储、旧快照兼容与垃圾回收预览
 - [x] 垃圾回收 JSON 清单与执行前预览指纹校验
