@@ -360,11 +360,40 @@ for path in ('src/nested/file', 'src-extra/file', 'exact'):
         ])
         self.assertFalse(list(Path('.').glob('.agentguard-export-*')))
 
-        exported = self.runner.invoke(main, [*args, 'bundle.tar.gz'])
+        self.assertRegex(plan['fingerprint'], '^[0-9a-f]{64}$')
+        exported = self.runner.invoke(main, [*args, 'bundle.tar.gz', '--expect-fingerprint', plan['fingerprint']])
         self.assertEqual(exported.exit_code, 0, exported.output)
         self.assertEqual(json.loads(exported.output), dict(plan, dry_run=False, destination='bundle.tar.gz'))
         with tarfile.open('bundle.tar.gz', mode='r:gz') as archive:
             self.assertEqual(archive.getnames(), [entry['path'] for entry in plan['entries']])
+
+    def test_export_fingerprint_rejects_changed_plan_before_creating_archive(self):
+        for name in ('a', 'b'):
+            Path(name).write_text('same content')
+        self.run_script('pass')
+        preview = self.runner.invoke(main, ['export', '--path', 'a', '--dry-run', '--json'])
+        self.assertEqual(preview.exit_code, 0, preview.output)
+        plan = json.loads(preview.output)
+        destination = Path('snapshot.tar')
+        args = ['export', str(destination), '--expect-fingerprint', plan['fingerprint']]
+
+        def assert_stale(*options):
+            result = self.runner.invoke(main, [*args, *options])
+            self.assertEqual(result.exit_code, 1, result.output)
+            self.assertIn('Export fingerprint changed', result.output)
+            self.assertFalse(destination.exists())
+            self.assertFalse(list(Path('.').glob('.agentguard-export-*')))
+
+        assert_stale('--path', 'b')
+        assert_stale('--path', 'a', '--snapshot', 'before')
+        assert_stale('--path', 'a', '--gzip')
+        self.run_script('pass')
+        assert_stale('--path', 'a')
+
+        result = self.runner.invoke(main, [*args, '--path', 'a', '--session', plan['session']])
+        self.assertEqual(result.exit_code, 0, result.output)
+        with tarfile.open(destination) as archive:
+            self.assertEqual(archive.getnames(), ['a'])
 
     def test_gzip_export_reads_objects_in_chunks_and_preserves_the_archive(self):
         payload = b'\x00\xffrepeated data\n' * 100_000
@@ -496,8 +525,11 @@ for path in ('src/nested/file', 'src-extra/file', 'exact'):
         self.assertEqual(result.exit_code, 1, result.output)
         self.assertEqual(Path('raced.tar').read_bytes(), b'created during export')
 
+        preview = self.runner.invoke(main, ['export', '--dry-run', '--json'])
+        self.assertEqual(preview.exit_code, 0, preview.output)
+        fingerprint = json.loads(preview.output)['fingerprint']
         (objects.directory(Path.cwd()) / objects.digest(b'recorded')).write_bytes(b'corrupt')
-        for flags in ([], ['--gzip']):
+        for flags in ([], ['--gzip'], ['--expect-fingerprint', fingerprint]):
             result = self.runner.invoke(main, ['export', 'missing.tar', *flags])
             self.assertEqual(result.exit_code, 1, result.output)
             self.assertIn('checksum mismatch', result.output)

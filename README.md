@@ -355,11 +355,15 @@ agentguard export /tmp/agentguard-src.tar --snapshot before-verification --under
 agentguard export /tmp/agentguard-src.tar.gz --gzip --under src
 agentguard export --dry-run --json --under src --path pyproject.toml
 agentguard export /tmp/agentguard-review.tar --under src --path pyproject.toml
+agentguard export /tmp/agentguard-review.tar --under src --path pyproject.toml \
+  --expect-fingerprint "$EXPORT_FINGERPRINT"
 ```
 
 `export` 默认导出最新会话的结束快照。可通过 `--session` 指定完整会话 ID，通过 `--snapshot` 选择 `before`、`before-verification` 或 `after`。可重复用 `--under` 选择快照内的目录，归档同时保留其父目录和相对路径。
 
 `--path` 选择精确路径，可与 `--under` 组合，重叠条目只导出一次。`--dry-run` 可省略目标路径，预览归档条目和未压缩的文件总字节数。预览从清单和对象元数据统计大小，正式导出时才读取并校验新版对象正文。`--json` 在预览和正式导出时都可返回会话、条目和大小。
+
+`export --dry-run --json` 返回 `fingerprint`。传入 `--expect-fingerprint` 后，正式导出会在持锁状态下核对会话、快照阶段、选中条目的快照记录以及压缩方式。计划变化时，命令会在创建归档前退出并提示重新预览。预览后可再填写目标路径，也可以用预览给出的会话 ID 指定原会话。
 
 tar 保留快照内的文件内容、空目录、普通权限位和符号链接。命令在校验文件内容并完成归档后才发布仅所有者可读写的目标文件，拒绝覆盖已有路径。目标目录需要支持硬链接。导出从快照读取，适合在其他目录检查会话结果。
 
@@ -744,6 +748,7 @@ max_history = 30
 - [x] 导出整份快照或选定子树为 tar 归档
 - [x] gzip 归档及快照对象流式导出校验
 - [x] 归档预览、按精确路径导出和 JSON 清单
+- [x] 导出归档前校验预览指纹
 - [x] 将 tar 或 gzip 归档与原会话快照核对
 - [x] 会话决策审计日志、Python/Node.js Hook 事件与 JSON 查询
 - [x] 按来源、事件名和决策筛选会话审计日志

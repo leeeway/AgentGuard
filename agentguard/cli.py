@@ -471,24 +471,32 @@ def show_command(session, snapshot, path):
 @click.option('--gzip', 'compress', is_flag=True, help='Compress the tar archive with gzip.')
 @click.option('--dry-run', is_flag=True, help='List entries and file sizes without creating an archive.')
 @click.option('--json', 'as_json', is_flag=True, help='Emit archive entries and metadata as JSON.')
-def export_command(destination, session, snapshot, directories, paths, compress, dry_run, as_json):
+@click.option('--expect-fingerprint', help='Require the export plan to match a previous JSON preview.')
+def export_command(destination, session, snapshot, directories, paths, compress, dry_run, as_json, expect_fingerprint):
     """Export a saved snapshot as a tar archive."""
     if destination is None and not dry_run:
         raise click.UsageError('DESTINATION is required unless --dry-run is used.')
     root = Path.cwd()
     core.config(root)
+    compression = 'gzip' if compress else 'none'
     with workspace_lock(core.store(root)):
         record = core.load_session_manifest(root, session)
         manifest = inspection.snapshot_manifest(record, snapshot)
         entries = archives.select_entries(manifest, paths=paths, directories=directories)
+        plan = {'session': record['id'], 'snapshot': snapshot, 'compression': compression}
+        if as_json or expect_fingerprint is not None:
+            fingerprint = objects.fingerprint({'operation': 'export', **plan, 'entries': entries})
+            if expect_fingerprint is not None and fingerprint != expect_fingerprint:
+                raise click.ClickException('Export fingerprint changed. Run export --dry-run --json to preview again.')
+            plan['fingerprint'] = fingerprint
         report = archives.describe_entries(root, entries) if dry_run or as_json else None
         if not dry_run:
             count = archives.export_snapshot(root, entries, destination, compress=compress)
     if as_json:
         click.echo(json.dumps({
-            'session': record['id'], 'snapshot': snapshot, 'dry_run': dry_run,
+            **plan, 'dry_run': dry_run,
             'destination': str(destination) if destination is not None else None,
-            'compression': 'gzip' if compress else 'none', **report,
+            **report,
         }))
     elif dry_run:
         click.echo(f"Would export {report['entry_count']} snapshot entries ({report['file_bytes']} file bytes).")
