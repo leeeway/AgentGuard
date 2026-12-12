@@ -82,7 +82,7 @@ def inspect(root, *, sessions=()):
             add('snapshot-integrity', 'error', storage_error, repair_action, path.name)
             continue
 
-        issues = []
+        issues = {}
         for name in names:
             if name not in object_errors:
                 try:
@@ -92,10 +92,16 @@ def inspect(root, *, sessions=()):
                     object_errors[name] = str(exc)
             message = object_errors[name]
             if message is not None:
-                issues.append({'object': name, 'message': message})
+                issues[name] = {'object': name, 'message': message, 'references': []}
         if issues:
-            message = f'Invalid snapshot {path.name}: ' + ', '.join(issue['message'] for issue in issues)
-            add('snapshot-integrity', 'error', message, repair_action, path.name, object_issues=issues)
+            for field in validation.SNAPSHOT_FIELDS:
+                phase = field.replace('_', '-')
+                for filename, entry in sorted(record.get(field, {}).items()):
+                    if entry['kind'] == 'file' and entry['object'] in issues:
+                        issues[entry['object']]['references'].append({'snapshot': phase, 'path': filename})
+            details = list(issues.values())
+            message = f'Invalid snapshot {path.name}: ' + ', '.join(issue['message'] for issue in details)
+            add('snapshot-integrity', 'error', message, repair_action, path.name, object_issues=details)
             continue
         add('snapshot-integrity', 'ok', 'Manifest and referenced contents validated.', session=record['id'])
         if 'after' not in record:

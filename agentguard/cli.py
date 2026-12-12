@@ -617,6 +617,10 @@ def doctor(as_json, sessions):
             click.echo(f"[{row['level']}] {row['code']}: " + json.dumps(row['message'], ensure_ascii=True))
             if 'session' in row:
                 click.echo('  Session: ' + json.dumps(row['session'], ensure_ascii=True))
+            for issue in row.get('object_issues', []):
+                for reference in issue['references']:
+                    name = json.dumps(reference['path'], ensure_ascii=True)
+                    click.echo(f"  {reference['snapshot']} {name} ({issue['object']})")
             if 'action' in row:
                 click.echo('  ' + row['action'])
     raise click.exceptions.Exit(1 if report['errors'] else 3 if report['warnings'] else 0)

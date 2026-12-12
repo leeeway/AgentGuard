@@ -111,7 +111,9 @@ class Doctor(unittest.TestCase):
 
         first, second, legacy = ('0' * 20 + '-' + suffix * 32 for suffix in 'abc')
         shared_entry = file_entry(shared_data)
-        core.save(root, {'id': first, 'before': {'shared': shared_entry}, 'after': {'shared': shared_entry.copy()}})
+        multiline_path = 'two\nlines'
+        core.save(root, {'id': first, 'before': {'shared': shared_entry},
+                         'after': {'shared': shared_entry.copy(), multiline_path: shared_entry.copy()}})
         core.save(root, {'id': second, 'before': {}, 'after': {},
                          'before_verification': {'shared': shared_entry, 'missing': file_entry(missing_data)}})
         legacy_path = core.snapshot_directory(root) / (legacy + '.json')
@@ -136,10 +138,22 @@ class Doctor(unittest.TestCase):
         bad_hash, = integrity[first + '.json']['object_issues']
         self.assertEqual(bad_hash['object'], shared_id)
         self.assertIn('checksum mismatch', bad_hash['message'])
+        self.assertEqual(bad_hash['references'], [
+            {'snapshot': 'before', 'path': 'shared'},
+            {'snapshot': 'after', 'path': 'shared'},
+            {'snapshot': 'after', 'path': multiline_path},
+        ])
         issues = {issue['object']: issue for issue in integrity[second + '.json']['object_issues']}
         self.assertEqual(set(issues), {shared_id, missing_id})
-        self.assertEqual(issues[shared_id], bad_hash)
+        self.assertEqual(issues[shared_id]['message'], bad_hash['message'])
+        self.assertEqual(issues[shared_id]['references'], [{'snapshot': 'before-verification', 'path': 'shared'}])
         self.assertIn('Missing or unsafe', issues[missing_id]['message'])
+        self.assertEqual(issues[missing_id]['references'], [{'snapshot': 'before-verification', 'path': 'missing'}])
+
+        text = self.runner.invoke(main, ['doctor', '--session', first])
+        self.assertEqual(text.exit_code, 1, text.output)
+        self.assertIn(f'after {json.dumps(multiline_path)} ({shared_id})', text.output)
+        self.assertNotIn(multiline_path, text.output)
 
     def test_storage_file_instead_of_directory(self):
         self.runner.invoke(main, ['init'])
