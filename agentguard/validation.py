@@ -1,6 +1,7 @@
 """Validate snapshot structure completely before changing workspace files."""
 import base64
 import binascii
+import hashlib
 from pathlib import PurePosixPath
 import re
 import math
@@ -8,6 +9,23 @@ import math
 from .profiles import valid_name
 
 SNAPSHOT_FIELDS = ('before', 'before_verification', 'after')
+BLOCK_SIZE = 1024 * 1024
+BLOCK_FIELDS = ('blocks', 'size', 'block_map_hash')
+
+
+def block_map_hash(name, size, blocks):
+    """Bind the ordered, fixed-width block IDs to the file digest and length."""
+    return hashlib.sha256(f"{name}:{size}:{''.join(blocks)}".encode('ascii')).hexdigest()
+
+
+def _validate_blocks(entry):
+    blocks = entry.get('blocks')
+    size = entry.get('size')
+    if (type(size) is not int or size <= BLOCK_SIZE or not isinstance(blocks, list)
+            or len(blocks) != (size + BLOCK_SIZE - 1) // BLOCK_SIZE
+            or any(not isinstance(b, str) or not re.fullmatch(r'[0-9a-f]{64}', b) for b in blocks)
+            or entry.get('block_map_hash') != block_map_hash(entry['object'], size, blocks)):
+        raise ValueError('Invalid snapshot block map')
 
 
 def session_id(value):
@@ -20,7 +38,7 @@ def valid_snapshot_path(path):
             and all(part not in ('', '.', '..', '.git', '.agentguard') for part in path.split('/')))
 
 
-def manifest(value, *, object_refs=False):
+def manifest(value, *, object_refs=False, block_refs=False):
     if not isinstance(value, dict):
         raise ValueError('Snapshot manifest must be an object')
     for path, entry in value.items():
@@ -46,6 +64,10 @@ def manifest(value, *, object_refs=False):
                 base64.b64decode(entry['data'], validate=True)
             except (ValueError, binascii.Error) as exc:
                 raise ValueError('Invalid snapshot file content') from exc
+        if 'blocks' in entry or 'block_map_hash' in entry or (block_refs and 'size' in entry):
+            if entry['kind'] != 'file' or not block_refs:
+                raise ValueError('Unexpected snapshot block map')
+            _validate_blocks(entry)
         for parent in PurePosixPath(path).parents:
             if str(parent) != '.':
                 ancestor = value.get(str(parent))
@@ -67,10 +89,11 @@ def record(value, *, object_refs=False):
     if not isinstance(value, dict):
         raise ValueError('Snapshot record must be an object')
     exclusions(value.get('snapshot_excludes', []))
-    manifest(value.get('before'), object_refs=object_refs)
+    block_refs = object_refs and value.get('format_version') == 4
+    manifest(value.get('before'), object_refs=object_refs, block_refs=block_refs)
     for field in SNAPSHOT_FIELDS[1:]:
         if field in value:
-            manifest(value[field], object_refs=object_refs)
+            manifest(value[field], object_refs=object_refs, block_refs=block_refs)
     scans = value.get('incremental_scans', {})
     if not isinstance(scans, dict):
         raise ValueError('Invalid incremental scan metadata')

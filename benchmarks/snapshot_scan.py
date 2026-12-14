@@ -51,7 +51,7 @@ def main():
         for i in range(args.rounds):
             for incremental in ((False, True) if i % 2 == 0 else (True, False)):
                 times, saved = measure(root, paths, args.changed, incremental)
-                if any(saved[field] != reference[field] for field in ('before', 'after')):
+                if any(identity(saved[field]) != identity(reference[field]) for field in ('before', 'after')):
                     raise RuntimeError('Snapshot contents differ between runs')
                 samples[incremental].append(times)
                 if incremental:
@@ -63,6 +63,10 @@ def main():
             mode = 'incremental' if incremental else 'full'
             print(f'{mode} median: before={before:.3f}s after={after:.3f}s total={total:.3f}s')
         print(f'Median files reused in final scan: {median(reused)}')
+
+
+def identity(manifest):
+    return {key: (entry['mode'], entry['object']) for key, entry in manifest.items()}
 
 
 if __name__ == '__main__':

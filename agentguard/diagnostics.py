@@ -100,8 +100,9 @@ def inspect(root, *, sessions=(), check_audit=False):
             for field in validation.SNAPSHOT_FIELDS:
                 phase = field.replace('_', '-')
                 for filename, entry in sorted(record.get(field, {}).items()):
-                    if entry['kind'] == 'file' and entry['object'] in issues:
-                        issues[entry['object']]['references'].append({'snapshot': phase, 'path': filename})
+                    if entry['kind'] == 'file':
+                        for name in set(objects.entry_objects(entry)) & issues.keys():
+                            issues[name]['references'].append({'snapshot': phase, 'path': filename})
             details = list(issues.values())
             message = f'Invalid snapshot {path.name}: ' + ', '.join(issue['message'] for issue in details)
             add('snapshot-integrity', 'error', message, repair_action, path.name, object_issues=details)

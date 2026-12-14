@@ -42,7 +42,7 @@ def init():
 @main.command(context_settings={'ignore_unknown_options': True})
 @click.option('--profile', help='Use named run settings from profiles in config.toml.')
 @click.option('--incremental/--no-incremental', default=None,
-              help='Reuse unchanged files within this run. Overrides snapshots.incremental.')
+              help='Reuse unchanged files and deduplicate large files in 1 MiB blocks. Overrides snapshots.incremental.')
 @click.option('--python-hooks/--no-python-hooks', default=None, help='Inject cooperative subprocess checks into Python interpreters.')
 @click.option('--protect-files/--no-protect-files', default=None, help='Block protected paths in enabled Python/Node.js hooks.')
 @click.option('--node-hooks/--no-node-hooks', default=None, help='Inject cooperative child_process checks into Node.js.')

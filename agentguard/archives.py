@@ -66,10 +66,13 @@ def describe_entries(root, entries):
             if 'data' in entry:
                 size = len(objects.file_bytes(root, entry))
             else:
-                name = entry['object']
-                if name not in sizes:
-                    sizes[name] = objects.object_path(objects.directory(root), name).stat().st_size
-                size = sizes[name]
+                size = 0
+                for name in objects.entry_objects(entry):
+                    if name not in sizes:
+                        sizes[name] = objects.object_path(objects.directory(root), name).stat().st_size
+                    size += sizes[name]
+                if 'blocks' in entry and size != entry['size']:
+                    raise ValueError('Snapshot block size mismatch: ' + entry['object'])
             total_bytes += size
         rows.append({'path': path, 'kind': entry['kind'], 'size_bytes': size})
     return {'entry_count': len(rows), 'file_bytes': total_bytes, 'entries': rows}
@@ -167,8 +170,30 @@ def _add_entry(archive, root, path, entry):
         data = objects.file_bytes(root, entry)
         member.size = len(data)
         archive.addfile(member, io.BytesIO(data))
+    elif 'blocks' in entry:
+        member.size = entry['size']
+        with io.BufferedReader(_BlockReader(objects.read_blocks(root, entry))) as reader:
+            archive.addfile(member, reader)
     else:
         _add_object(archive, member, root, entry['object'])
+
+
+class _BlockReader(io.RawIOBase):
+    """Adapt a sequence of verified blocks to tarfile's fixed-size reads."""
+    def __init__(self, blocks):
+        self.blocks = blocks
+        self.pending = memoryview(b'')
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        if not self.pending:
+            self.pending = memoryview(next(self.blocks, b''))
+        n = min(len(buffer), len(self.pending))
+        buffer[:n] = self.pending[:n]
+        self.pending = self.pending[n:]
+        return n
 
 
 def _add_object(archive, member, root, name):

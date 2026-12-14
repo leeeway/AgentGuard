@@ -66,8 +66,9 @@ def config(root):
     maximum = data.get('snapshots', {}).get('max_history', 30)
     if type(maximum) is not int or maximum < 1:
         raise ValueError('max_history must be a positive integer')
-    if type(data.get('snapshots', {}).get('incremental', False)) is not bool:
-        raise ValueError('snapshots.incremental must be a boolean')
+    for key in ('incremental', 'block_dedup'):
+        if type(data.get('snapshots', {}).get(key, False)) is not bool:
+            raise ValueError(f'snapshots.{key} must be a boolean')
     for key in ('max_file_bytes', 'max_total_bytes'):
         limit = data.get('snapshots', {}).get(key)
         if limit is not None and (type(limit) is not int or limit < 1):
@@ -120,8 +121,7 @@ def capture(root, settings=None, *, paths=None, subtrees=(), contents=True, stor
                 raise ValueError(f'Snapshot byte budget exceeded at {json.dumps(key)}')
             if store_file is not None:
                 # The session scanner only accepts stable files of exactly this size.
-                name = store_file(key, path, info)
-                result[key] = {'kind': 'file', 'mode': mode, 'object': name}
+                result[key] = {'kind': 'file', 'mode': mode, **store_file(key, path, info)}
                 total += info.st_size
                 continue
             # Bound the read too, in case a file grows after lstat.
@@ -154,11 +154,12 @@ def snapshot_directory(root):
 
 
 def save(root, record, *, object_refs=False):
+    if object_refs:
+        record['format_version'] = objects.packed_version(record)
     validation.record(record, object_refs=object_refs)
     directory = snapshot_directory(root)
     directory.mkdir(mode=0o700, exist_ok=True)
     if object_refs:
-        record['format_version'] = objects.packed_version(record)
         # The child may have changed even an object used only by an earlier phase.
         objects.check_references(root, [record], verify=True)
         packed = record

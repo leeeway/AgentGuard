@@ -3,13 +3,15 @@ import base64
 from collections import Counter
 import copy
 import hashlib
+import io
 import json
 import os
 import re
 import stat
 import uuid
 
-from .validation import SNAPSHOT_FIELDS
+from . import validation
+from .validation import BLOCK_FIELDS, BLOCK_SIZE, SNAPSHOT_FIELDS
 
 
 def directory(root):
@@ -65,7 +67,50 @@ def read(root, name):
 def file_bytes(root, entry):
     if 'data' in entry:
         return base64.b64decode(entry['data'], validate=True)
+    if 'blocks' in entry:
+        return b''.join(read_blocks(root, entry))
     return read(root, entry['object'])
+
+
+def read_blocks(root, entry):
+    """Yield checked blocks in order, verifying the whole file before the last yield."""
+    folder = directory(root)
+    checksum = hashlib.sha256()
+    remaining = entry['size']
+    for name in entry['blocks']:
+        path = object_path(folder, name)
+        size = min(BLOCK_SIZE, remaining)
+        with open(path, 'rb', opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError('Missing or unsafe snapshot object: ' + name)
+            data = stream.read(size)
+            if len(data) != size or stream.read(1) or digest(data) != name:
+                raise ValueError('Snapshot block checksum mismatch: ' + name)
+        checksum.update(data)
+        remaining -= size
+        if not remaining and checksum.hexdigest() != entry['object']:
+            raise ValueError('Snapshot file checksum mismatch: ' + entry['object'])
+        yield data
+
+
+def write_blocks(root, stream, size, *, defer_verification=False):
+    """Store fixed-size content objects without staging a second whole-file copy."""
+    checksum = hashlib.sha256()
+    blocks = []
+    remaining = size
+    while remaining:
+        length = min(BLOCK_SIZE, remaining)
+        data = stream.read(length)
+        if len(data) != length:
+            raise ValueError('File changed during snapshot')
+        checksum.update(data)
+        blocks.append(write(root, data, defer_verification=defer_verification))
+        remaining -= length
+    if stream.read(1):
+        raise ValueError('File changed during snapshot')
+    name = checksum.hexdigest()
+    return {'object': name, 'blocks': blocks, 'size': size,
+            'block_map_hash': validation.block_map_hash(name, size, blocks)}
 
 
 def write(root, data, *, defer_verification=False):
@@ -91,17 +136,21 @@ def write(root, data, *, defer_verification=False):
 
 
 def packed_version(record):
+    if any('blocks' in entry for entry in _file_entries(record)):
+        return 4
     # Older collectors would miss content referenced only by the checkpoint.
     return 3 if 'before_verification' in record else 2
 
 
 def pack(root, record):
     result = copy.deepcopy(record)
-    result['format_version'] = packed_version(record)
-    for field in SNAPSHOT_FIELDS:
-        for entry in result.get(field, {}).values():
-            if entry['kind'] == 'file':
-                entry['object'] = write(root, base64.b64decode(entry.pop('data'), validate=True))
+    for entry in _file_entries(result):
+        data = base64.b64decode(entry.pop('data'), validate=True)
+        if record.get('format_version') == 4 and len(data) > BLOCK_SIZE:
+            entry.update(write_blocks(root, io.BytesIO(data), len(data)))
+        else:
+            entry['object'] = write(root, data)
+    result['format_version'] = packed_version(result)
     return result
 
 
@@ -109,26 +158,22 @@ def format_version(record):
     if not isinstance(record, dict):
         raise ValueError('Snapshot record must be an object')
     version = record.get('format_version', 1)
-    if type(version) is not int or version not in (1, 2, 3):
+    if type(version) is not int or version not in (1, 2, 3, 4):
         raise ValueError('Unsupported snapshot format version')
-    if (version == 3) != ('before_verification' in record):
+    if version != 4 and (version == 3) != ('before_verification' in record):
         raise ValueError('Snapshot format does not match the verification checkpoint')
     return version
 
 
 def unpack(root, record):
     version = format_version(record)
+    validation.record(record, object_refs=version >= 2)
     result = copy.deepcopy(record)
     if version >= 2:
-        for field in SNAPSHOT_FIELDS:
-            manifest = result.get(field, {})
-            if not isinstance(manifest, dict):
-                raise ValueError('Snapshot manifest must be an object')
-            for entry in manifest.values():
-                if isinstance(entry, dict) and entry.get('kind') == 'file':
-                    if 'data' in entry:
-                        raise ValueError('Snapshot file must reference a content object')
-                    entry['data'] = base64.b64encode(read(root, entry.pop('object', None))).decode('ascii')
+        for entry in _file_entries(result):
+            entry['data'] = base64.b64encode(file_bytes(root, entry)).decode('ascii')
+            for key in ('object', *BLOCK_FIELDS):
+                entry.pop(key, None)
     return result
 
 
@@ -141,12 +186,17 @@ def _file_entries(record):
     )
 
 
+def entry_objects(entry):
+    """Return physical IDs. A chunked file's whole digest is a logical ID."""
+    return entry['blocks'] if 'blocks' in entry else (entry['object'],)
+
+
 def object_names(history):
     """Yield content-object IDs referenced by validated manifests."""
     for record in history:
         if format_version(record) >= 2:
             for entry in _file_entries(record):
-                yield entry['object']
+                yield from entry_objects(entry)
 
 
 def verify_object(folder, name):
