@@ -54,28 +54,58 @@ def read(root, session, limit, *, sources=(), events=(), decisions=()):
 
 def read_all(root, limit, *, sources=(), events=(), decisions=()):
     """Read matching events in session ID order, retaining only the last limit rows."""
-    folder = directory(root)
-    try:
-        paths = sorted(folder.iterdir())
-    except FileNotFoundError:
-        return []
     rows = deque(maxlen=limit)
-    for path in paths:
-        if SESSION_LOG.fullmatch(path.name):
-            rows.extend({'session': path.stem, **row}
-                        for row in _matching_rows(path, sources, events, decisions))
+    for path in log_paths(root):
+        rows.extend({'session': path.stem, **row}
+                    for row in _matching_rows(path, sources, events, decisions))
     return list(rows)
 
 
-def _matching_rows(path, sources, events, decisions):
+def log_paths(root):
+    """List managed logs, including those without a retained snapshot."""
+    folder = directory(root)
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        return sorted(path for path in folder.iterdir() if SESSION_LOG.fullmatch(path.name))
     except FileNotFoundError:
-        return
-    with os.fdopen(fd, 'rb') as stream:
+        return []
+
+
+def _matching_rows(path, sources, events, decisions):
+    for index, row in enumerate(_rows(path, missing_ok=True), 1):
+        if row is None:
+            raise ValueError(f'Invalid audit event at line {index} in session {path.stem}')
+        if ((not sources or row['source'] in sources)
+                and (not events or row['event'] in events)
+                and (not decisions or row['decision'] in decisions)):
+            yield row
+
+
+def inspect_log(path):
+    """Count valid and invalid events without retaining event contents."""
+    valid = invalid = 0
+    first_invalid = None
+    for index, row in enumerate(_rows(path), 1):
+        if row is None:
+            invalid += 1
+            if first_invalid is None:
+                first_invalid = index
+        else:
+            valid += 1
+    return {'valid_events': valid, 'invalid_events': invalid, 'first_invalid_line': first_invalid}
+
+
+def _rows(path, *, missing_ok=False):
+    """Yield one validated event or None per line, preserving line numbers."""
+    try:
+        stream = open(path, 'rb', opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK))
+    except FileNotFoundError:
+        if missing_ok:
+            return
+        raise
+    with stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             raise ValueError('Audit session logs must be regular files: ' + path.stem)
-        for index, line in enumerate(stream, 1):
+        for line in stream:
             try:
                 row = json.loads(line.decode('utf-8'))
                 if (not isinstance(row, dict) or set(row) != {'timestamp', 'pid', 'source', 'event', 'decision', 'rules'}
@@ -85,12 +115,9 @@ def _matching_rows(path, sources, events, decisions):
                         or any(type(rule) is not int or rule < 1 for rule in row['rules'])
                         or not isinstance(row['event'], str) or not isinstance(row['timestamp'], str)):
                     raise ValueError('Invalid event')
-            except ValueError as exc:
-                raise ValueError(f'Invalid audit event at line {index} in session {path.stem}') from exc
-            if ((not sources or row['source'] in sources)
-                    and (not events or row['event'] in events)
-                    and (not decisions or row['decision'] in decisions)):
-                yield row
+            except (ValueError, RecursionError):
+                row = None
+            yield row
 
 
 def prune(root, keep_archived=30, dry_run=False, *, expect_fingerprint=None):

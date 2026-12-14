@@ -521,6 +521,8 @@ max_archived_sessions = 30
 agentguard doctor
 agentguard doctor --json
 agentguard doctor --session "$SESSION_ID" --json
+agentguard doctor --audit                      # 同时检查全部受管日志，包括归档日志
+agentguard doctor --audit --session "$SESSION_ID" --json
 ```
 
 集中检查配置、空规则集、工作区锁、快照存储路径、每个会话清单及其引用内容的哈希完整性，并提示不完整会话和未确认完成的自动恢复。某个快照损坏不会阻止检查其他快照。JSON 输出包含稳定的问题 code、级别、会话标识和建议处理动作，便于 CI 或外部界面集成。
@@ -528,6 +530,10 @@ agentguard doctor --session "$SESSION_ID" --json
 传入一个或多个 `--session`（完整会话 ID），可只检查指定会话的清单和引用对象。配置、工作区锁和存储目录检查仍会执行。找不到指定会话时报告 `snapshot-not-found`，并继续检查其他指定会话。省略 `--session` 时检查全部保留会话。
 
 新版快照引用的内容对象按最多 1 MiB 的读取块进行校验。同一对象即使被多个会话或检查点引用，每次 `doctor` 也只校验一次。每个受影响会话的 `snapshot-integrity` 错误在 `object_issues` 中列出所有缺失、不可读或校验失败的对象，各条包含对象 ID、错误原因，以及 `references` 中的快照阶段 `snapshot` 和文件路径 `path`。文本模式也显示受影响的阶段和路径。旧版内嵌式快照仍按原格式校验。
+
+默认不读取审计日志。加上 `--audit` 后，诊断会按 `audit` 查询使用的规则逐行检查事件格式，遇到坏行仍继续检查后续记录和其他日志。可在清理归档日志前运行一次。每份可读日志的 `audit-integrity` 结果包含有效事件数 `valid_events`、无效事件数 `invalid_events` 和首个错误行号 `first_invalid_line`（从 1 开始，无错误时为 `null`）。报告不回显事件内容。损坏、不可读或非普通文件的日志各记一个错误，日志目录异常报告 `audit-storage`。
+
+`--audit` 配合 `--session` 时只检查指定会话的日志和快照。旧会话缺少日志时会显示 `audit-inventory` 提示，不计为错误。显式指定已裁剪的会话时，仍会报告 `snapshot-not-found`。日志格式检查无法发现被删除的记录或证明事件真实可信。
 
 退出码 0 表示检查通过，1 表示存在错误，3 表示仅有警告。诊断不写文件、不删除锁、不自动恢复、不输出文件内容；哈希验证需要读取已保存的内容对象。只验证保留会话引用的对象，不检查所有孤立对象。对于新版内核锁可区分 active / recoverable，旧格式标记仍不能确定活动状态；运行中的工作区可能在检查期间变化。通过诊断不代表子进程防护已启用，也不是安全隔离证明。
 
@@ -770,6 +776,7 @@ max_history = 30
 - [x] 按会话选择诊断范围
 - [x] 分块校验共享快照对象并报告所有受影响会话
 - [x] 诊断问题对象对应的快照阶段与文件路径
+- [x] 可选审计日志诊断，按会话报告损坏事件数量与首个错误行号
 - [x] 内核工作区互斥锁、直接子进程持锁与中断标记自动接管
 - [ ] 增量扫描、块级增量、性能基准与步级回滚
 - [x] 可选 Python/Node.js 子进程 Hook 注入器（协作式命令检查）

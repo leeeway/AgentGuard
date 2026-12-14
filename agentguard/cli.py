@@ -605,9 +605,10 @@ def snapshot_plan(as_json):
 @main.command('doctor')
 @click.option('--json', 'as_json', is_flag=True, help='Emit structured health checks and suggested actions.')
 @click.option('--session', 'sessions', multiple=True, help='Check this full session ID; repeatable. Defaults to all sessions.')
-def doctor(as_json, sessions):
+@click.option('--audit', 'check_audit', is_flag=True, help='Also validate audit logs, including archived logs unless scoped by --session.')
+def doctor(as_json, sessions, check_audit):
     """Diagnose configuration and retained snapshots without changing files."""
-    report = diagnostics.inspect(Path.cwd(), sessions=sessions)
+    report = diagnostics.inspect(Path.cwd(), sessions=sessions, check_audit=check_audit)
     if as_json:
         click.echo(json.dumps(report, ensure_ascii=False))
     else:

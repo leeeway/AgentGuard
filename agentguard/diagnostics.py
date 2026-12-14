@@ -1,10 +1,11 @@
 """Read-only health checks; never repair, delete locks, or disclose file contents."""
-from . import core, objects, locking, validation
+from . import audit, core, objects, locking, validation
 
 
-def inspect(root, *, sessions=()):
+def inspect(root, *, sessions=(), check_audit=False):
     for session in sessions:
         validation.session_id(session)
+    sessions = sorted(set(sessions))
     checks = []
     def add(code, level, message, action=None, session=None, **details):
         row = {'code': code, 'level': level, 'message': message}
@@ -43,6 +44,8 @@ def inspect(root, *, sessions=()):
             add('workspace-lock', 'ok', 'Workspace kernel lock is free.', state=state)
     except (OSError, ValueError) as exc:
         add('workspace-lock', 'error', str(exc), 'Inspect lock file paths without deleting an active workspace.lock.')
+    if check_audit:
+        _inspect_audit(root, sessions, add)
     object_folder = None
     storage_error = None
     try:
@@ -54,7 +57,7 @@ def inspect(root, *, sessions=()):
     try:
         snapshot_folder = core.snapshot_directory(root)
         if sessions:
-            paths = [snapshot_folder / (session + '.json') for session in sorted(set(sessions))]
+            paths = [snapshot_folder / (session + '.json') for session in sessions]
         else:
             paths = sorted(snapshot_folder.glob('*.json'))
     except (OSError, ValueError) as exc:
@@ -112,6 +115,34 @@ def inspect(root, *, sessions=()):
     if not paths:
         add('snapshot-inventory', 'ok', 'No recorded sessions.')
     return result(checks)
+
+
+def _inspect_audit(root, sessions, add):
+    try:
+        paths = [audit.path_for(root, session) for session in sessions] if sessions else audit.log_paths(root)
+    except (OSError, ValueError) as exc:
+        add('audit-storage', 'error', str(exc), 'Inspect .agentguard/audit without following links.')
+        return
+    if not paths:
+        add('audit-inventory', 'ok', 'No managed audit logs.')
+    for path in paths:
+        try:
+            counts = audit.inspect_log(path)
+        except FileNotFoundError:
+            # Older sessions can predate audit logging.
+            add('audit-inventory', 'ok', 'No audit log available.', session=path.stem)
+        except (OSError, ValueError):
+            add('audit-integrity', 'error', 'Cannot read a regular audit log.',
+                'Check the log type and permissions without following links.', path.stem)
+        else:
+            if counts['invalid_events']:
+                message = (f"Invalid audit events: {counts['invalid_events']}. "
+                           f"First invalid event at line {counts['first_invalid_line']}.")
+                add('audit-integrity', 'error', message,
+                    'Preserve the log and compare it with a trusted backup.', path.stem, **counts)
+            else:
+                add('audit-integrity', 'ok', f"Validated audit events: {counts['valid_events']}.",
+                    session=path.stem, **counts)
 
 
 def result(checks):
