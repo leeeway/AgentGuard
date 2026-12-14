@@ -12,6 +12,7 @@ import click
 
 from . import archives, core, runtime, inspection, objects, inventory, diagnostics, processes, audit, privacy, profiles, retention
 from .locking import workspace_lock
+from .snapshots import SessionSnapshots
 
 SNAPSHOT_CHOICES = ('before', 'before-verification', 'after')
 PHASE_CHOICES = ('session', 'agent', 'verification')
@@ -40,6 +41,8 @@ def init():
 
 @main.command(context_settings={'ignore_unknown_options': True})
 @click.option('--profile', help='Use named run settings from profiles in config.toml.')
+@click.option('--incremental/--no-incremental', default=None,
+              help='Reuse unchanged files within this run. Overrides snapshots.incremental.')
 @click.option('--python-hooks/--no-python-hooks', default=None, help='Inject cooperative subprocess checks into Python interpreters.')
 @click.option('--protect-files/--no-protect-files', default=None, help='Block protected paths in enabled Python/Node.js hooks.')
 @click.option('--node-hooks/--no-node-hooks', default=None, help='Inject cooperative child_process checks into Node.js.')
@@ -50,13 +53,15 @@ def init():
               help='Save a workspace snapshot before the first verification command.')
 @click.option('--verify-timeout', type=click.FloatRange(min=0, min_open=True), help='Maximum seconds per verification command (noninteractive).')
 @click.argument('command', nargs=-1, type=click.UNPROCESSED, required=True)
-def run(command, python_hooks, node_hooks, rollback_on_failure, verify, verify_timeout,
+def run(command, incremental, python_hooks, node_hooks, rollback_on_failure, verify, verify_timeout,
         protect_files, profile, no_verify, verify_checkpoint):
     """Check a launch command, snapshot the workspace, and execute it."""
     if no_verify and (verify or verify_timeout is not None or verify_checkpoint):
         raise click.UsageError('--no-verify cannot be combined with --verify, --verify-timeout, or --verify-checkpoint.')
     root = Path.cwd()
     settings = core.config(root)
+    if incremental is None:
+        incremental = settings.get('snapshots', {}).get('incremental', False)
     selected = profiles.resolve(settings, profile, {
         'python_hooks': python_hooks, 'node_hooks': node_hooks,
         'protect_files': protect_files, 'rollback_on_failure': rollback_on_failure,
@@ -113,12 +118,12 @@ def run(command, python_hooks, node_hooks, rollback_on_failure, verify, verify_t
             'automatic_rollback': 'pending' if rollback_on_failure else 'disabled',
             'verification': {'requested': len(validators), 'exit_codes': [], 'state': 'pending' if validators else 'disabled'},
             'snapshot_excludes': list(settings.get('snapshots', {}).get('exclude', [])),
-            'before': core.capture(root, settings),
         }
         if verify_timeout is not None:
             record['verification']['timeout_seconds'] = verify_timeout
             record['verification']['timed_out'] = []
-        core.save(root, record)
+        snapshots = SessionSnapshots(root, settings, incremental)
+        snapshots.save_phase(record, 'before')
         audit_path = audit.initialize(root, record['id'])
         decision = core.evaluate(command, settings)
         audit.append(audit_path, 'cli', 'launch', 'confirmed' if decision['decision'] == 'confirmation-required' else decision['decision'], decision['matched_rules'])
@@ -134,8 +139,7 @@ def run(command, python_hooks, node_hooks, rollback_on_failure, verify, verify_t
                 if verify_checkpoint:
                     capture_final = False
                     try:
-                        record['before_verification'] = core.capture(root, settings)
-                        core.save(root, record)
+                        snapshots.save_phase(record, 'before_verification')
                     except (OSError, ValueError) as exc:
                         raise click.ClickException(f'Could not save verification checkpoint: {exc}') from exc
                     capture_final = True
@@ -165,9 +169,10 @@ def run(command, python_hooks, node_hooks, rollback_on_failure, verify, verify_t
         finally:
             if capture_final:
                 record['finished_at'] = datetime.now(timezone.utc).isoformat()
-                record['after'] = core.capture(root, settings)
-                core.save(root, record)
+                snapshots.save_phase(record, 'after')
         if rollback_on_failure and code != 0:
+            if incremental:
+                record = objects.unpack(root, record)
             try:
                 core.restore(root, record)
             except (OSError, ValueError) as exc:

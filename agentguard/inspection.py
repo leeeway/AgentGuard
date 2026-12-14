@@ -41,6 +41,7 @@ def summary(record):
         'hooks': record.get('hooks', []),
         'file_protection': record.get('file_protection', False),
         'snapshot_excludes': record.get('snapshot_excludes', []),
+        'incremental_scans': record.get('incremental_scans', {}),
         'automatic_rollback': record.get('automatic_rollback', 'disabled'),
         'changed_paths': len(core.changes(record['before'], record['after'])) if complete else None,
     }

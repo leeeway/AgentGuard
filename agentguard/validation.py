@@ -71,6 +71,14 @@ def record(value, *, object_refs=False):
     for field in SNAPSHOT_FIELDS[1:]:
         if field in value:
             manifest(value[field], object_refs=object_refs)
+    scans = value.get('incremental_scans', {})
+    if not isinstance(scans, dict):
+        raise ValueError('Invalid incremental scan metadata')
+    for field, counts in scans.items():
+        if (field not in SNAPSHOT_FIELDS or field not in value or not isinstance(counts, dict)
+                or set(counts) != {'read_files', 'read_bytes', 'reused_files', 'reused_bytes'}
+                or any(type(n) is not int or n < 0 for n in counts.values())):
+            raise ValueError('Invalid incremental scan metadata')
     session_id(value.get('id'))
     if value.get('profile') is not None and not valid_name(value['profile']):
         raise ValueError('Invalid run profile name')

@@ -68,13 +68,15 @@ def file_bytes(root, entry):
     return read(root, entry['object'])
 
 
-def write(root, data):
+def write(root, data, *, defer_verification=False):
+    """Store bytes. Only defer existing-object checks for a verified batch save."""
     name = digest(data)
     folder = directory(root)
     folder.mkdir(mode=0o700, exist_ok=True)
     path = folder / name
     if path.exists() or path.is_symlink():
-        read(root, name)
+        if not defer_verification:
+            verify_object(folder, name)
         return name
     temporary = folder / (uuid.uuid4().hex + '.tmp')
     try:
@@ -88,10 +90,14 @@ def write(root, data):
     return name
 
 
+def packed_version(record):
+    # Older collectors would miss content referenced only by the checkpoint.
+    return 3 if 'before_verification' in record else 2
+
+
 def pack(root, record):
     result = copy.deepcopy(record)
-    # Older collectors would miss content referenced only by the checkpoint.
-    result['format_version'] = 3 if 'before_verification' in record else 2
+    result['format_version'] = packed_version(record)
     for field in SNAPSHOT_FIELDS:
         for entry in result.get(field, {}).values():
             if entry['kind'] == 'file':

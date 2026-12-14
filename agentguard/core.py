@@ -66,6 +66,8 @@ def config(root):
     maximum = data.get('snapshots', {}).get('max_history', 30)
     if type(maximum) is not int or maximum < 1:
         raise ValueError('max_history must be a positive integer')
+    if type(data.get('snapshots', {}).get('incremental', False)) is not bool:
+        raise ValueError('snapshots.incremental must be a boolean')
     for key in ('max_file_bytes', 'max_total_bytes'):
         limit = data.get('snapshots', {}).get(key)
         if limit is not None and (type(limit) is not int or limit < 1):
@@ -95,8 +97,8 @@ def dangerous(command, settings):
     return bool(evaluate(command, settings)['matched_rules'])
 
 
-def capture(root, settings=None, *, paths=None, subtrees=(), contents=True):
-    """Read live entries, keeping file bytes or only their content digests."""
+def capture(root, settings=None, *, paths=None, subtrees=(), contents=True, store_file=None):
+    """Capture live entries as inline bytes, digests, or session object references."""
     limits = (settings or {}).get('snapshots', {})
     result = {}
     total = 0
@@ -116,6 +118,12 @@ def capture(root, settings=None, *, paths=None, subtrees=(), contents=True):
             cap = min(available) if available else None
             if cap is not None and info.st_size > cap:
                 raise ValueError(f'Snapshot byte budget exceeded at {json.dumps(key)}')
+            if store_file is not None:
+                # The session scanner only accepts stable files of exactly this size.
+                name = store_file(key, path, info)
+                result[key] = {'kind': 'file', 'mode': mode, 'object': name}
+                total += info.st_size
+                continue
             # Bound the read too, in case a file grows after lstat.
             entry = {'kind': 'file', 'mode': mode}
             read_limit = None if cap is None else cap + 1
@@ -145,11 +153,17 @@ def snapshot_directory(root):
     return directory
 
 
-def save(root, record):
-    validation.record(record)
+def save(root, record, *, object_refs=False):
+    validation.record(record, object_refs=object_refs)
     directory = snapshot_directory(root)
     directory.mkdir(mode=0o700, exist_ok=True)
-    packed = objects.pack(root, record)
+    if object_refs:
+        record['format_version'] = objects.packed_version(record)
+        # The child may have changed even an object used only by an earlier phase.
+        objects.check_references(root, [record], verify=True)
+        packed = record
+    else:
+        packed = objects.pack(root, record)
     path = directory / (record['id'] + '.json')
     temporary = directory / (uuid.uuid4().hex + '.tmp')
     try:
@@ -160,6 +174,7 @@ def save(root, record):
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
+    return path
 
 
 def load_record(root, path, *, contents=True):
