@@ -89,7 +89,7 @@ def record(value, *, object_refs=False):
     if not isinstance(value, dict):
         raise ValueError('Snapshot record must be an object')
     exclusions(value.get('snapshot_excludes', []))
-    block_refs = object_refs and value.get('format_version') == 4
+    block_refs = object_refs and value.get('format_version') in (4, 5)
     manifest(value.get('before'), object_refs=object_refs, block_refs=block_refs)
     for field in SNAPSHOT_FIELDS[1:]:
         if field in value:
@@ -115,6 +115,10 @@ def record(value, *, object_refs=False):
         raise ValueError('Invalid file protection state')
     if 'undone' in value and type(value['undone']) is not bool:
         raise ValueError('Invalid snapshot undo state')
+    if 'at_checkpoint' in value and (value['at_checkpoint'] is not True
+            or 'before_verification' not in value or 'after' not in value or 'recovered_at' in value
+            or value.get('undone') or value.get('restored_paths')):
+        raise ValueError('Invalid checkpoint restore state')
     if 'restored_paths' in value:
         restored = value['restored_paths']
         if (not isinstance(restored, list) or any(not isinstance(p, str) for p in restored)

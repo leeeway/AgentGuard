@@ -136,6 +136,13 @@ def write(root, data, *, defer_verification=False):
 
 
 def packed_version(record):
+    # Older clients would treat a workspace at the checkpoint as fully applied.
+    if record.get('at_checkpoint'):
+        return 5
+    return content_version(record)
+
+
+def content_version(record):
     if any('blocks' in entry for entry in _file_entries(record)):
         return 4
     # Older collectors would miss content referenced only by the checkpoint.
@@ -158,9 +165,11 @@ def format_version(record):
     if not isinstance(record, dict):
         raise ValueError('Snapshot record must be an object')
     version = record.get('format_version', 1)
-    if type(version) is not int or version not in (1, 2, 3, 4):
+    if type(version) is not int or version not in (1, 2, 3, 4, 5):
         raise ValueError('Unsupported snapshot format version')
-    if version != 4 and (version == 3) != ('before_verification' in record):
+    if (version == 5) != bool(record.get('at_checkpoint')):
+        raise ValueError('Snapshot format does not match the checkpoint restore state')
+    if version != 4 and (version in (3, 5)) != ('before_verification' in record):
         raise ValueError('Snapshot format does not match the verification checkpoint')
     return version
 
@@ -169,6 +178,9 @@ def unpack(root, record):
     version = format_version(record)
     validation.record(record, object_refs=version >= 2)
     result = copy.deepcopy(record)
+    if version == 5:
+        # Keep the original storage policy when repacking after a move or pin.
+        result['format_version'] = content_version(record)
     if version >= 2:
         for entry in _file_entries(result):
             entry['data'] = base64.b64encode(file_bytes(root, entry)).decode('ascii')

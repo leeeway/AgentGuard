@@ -6,7 +6,7 @@ import json
 from . import core, objects, retention, validation
 
 
-SESSION_STATES = ('complete', 'incomplete', 'partially-undone', 'undone')
+SESSION_STATES = ('complete', 'incomplete', 'partially-undone', 'at-checkpoint', 'undone')
 
 
 def _session_state(record):
@@ -14,13 +14,16 @@ def _session_state(record):
         return 'undone'
     if 'after' not in record:
         return 'incomplete'
+    if record.get('at_checkpoint'):
+        return 'at-checkpoint'
     return 'partially-undone' if record.get('restored_paths') else 'complete'
 
 
 def summary(record):
     complete = 'after' in record
     restored = record.get('restored_paths', [])
-    remaining = [p for p in core.changes(record['before'], record['after']) if p not in restored] if complete else None
+    active = 'before_verification' if record.get('at_checkpoint') else 'after'
+    remaining = [p for p in core.changes(record['before'], record[active]) if p not in restored] if complete else None
     return {
         'id': record['id'],
         'profile': record.get('profile'),
@@ -54,7 +57,8 @@ def status_report(history):
         report['session'] = {'id': record['id'], 'state': _session_state(record)}
         if 'after' in record:
             restored = set(record.get('restored_paths', []))
-            report['changes'] = [row for row in diff_report(record)['changes'] if row['path'] not in restored]
+            phase = 'agent' if record.get('at_checkpoint') else 'session'
+            report['changes'] = [row for row in diff_report(record, phase=phase)['changes'] if row['path'] not in restored]
     return report
 
 
@@ -181,13 +185,16 @@ def recovery_fingerprint(record, current):
     return objects.fingerprint(payload)
 
 
-def restore_fingerprint(record, operation, paths):
-    return objects.fingerprint({
+def restore_fingerprint(record, operation, paths, *, transition=None):
+    payload = {
         'operation': operation, 'session': record['id'], 'paths': sorted(set(paths)),
         'before': record['before'], 'after': record['after'],
         'snapshot_excludes': record.get('snapshot_excludes', []),
         'undone': record.get('undone', False), 'restored_paths': sorted(record.get('restored_paths', [])),
-    })
+    }
+    if transition:
+        payload.update(transition=transition, before_verification=record['before_verification'])
+    return objects.fingerprint(payload)
 
 
 def recovery_report(record, current, *, dry_run, fingerprint):

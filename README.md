@@ -171,6 +171,28 @@ agentguard diff --phase verification --json
 
 主命令失败时跳过检查点和验证。保存检查点失败时，验证不会启动，会话保留起始快照供 `recover` 使用。会话中断后，已保存的检查点仍可用于查看 Agent 阶段。补录的结束快照可能包含后续工作区编辑，补录后只提供 Agent 阶段差异和完整会话差异。`history --json` 的 `verification_checkpoint` 字段标记是否有检查点。
 
+### 按阶段撤销和重做
+
+如果测试或格式化工具改写了源文件，可以用 `undo --step` 只撤销验证阶段，保留 Agent 的改动。启动时需启用 `--verify-checkpoint`，也可以使用启用了检查点的 Profile。
+
+```bash
+agentguard run --verify-checkpoint --verify "python check.py" -- python edit.py
+agentguard undo --step --dry-run --json
+agentguard undo --step             # 会话结束 → 验证前
+agentguard status --json           # 查看保留下来的 Agent 改动
+agentguard undo --step             # 验证前 → 会话开始
+agentguard redo --step             # 会话开始 → 验证前
+agentguard redo --step             # 验证前 → 会话结束
+```
+
+一步对应 Agent 或整个验证阶段。多条 `--verify` 命令共用一个阶段。即使某一步没有文件差异，也会移动到相邻快照。重做从快照恢复文件，不重新执行命令。停在验证前时，普通 `undo` 退到会话开始，普通 `redo` 前进到会话结束。
+
+`--step` 沿用会话选择、工作区锁、内容校验和冲突预检。可配合 `--session`、`--dry-run`、`--json` 和 `--expect-fingerprint`。分步操作的 JSON 额外返回 `from_snapshot` 和 `to_snapshot`，预览指纹包含这两个阶段和检查点内容。若任一待恢复路径有后续编辑，整步会被拒绝。
+
+没有检查点、缺少结束快照或已通过 `recover` 补录的会话不能分步恢复。`--step` 与 `--path`、`--all` 互斥。按文件部分恢复的会话需要先完成撤销或重做，停在验证前时也不能单独恢复某个路径。
+
+停在验证前时，`history --state at-checkpoint` 可列出对应会话。`status` 和 `remaining_paths` 反映 Agent 阶段的改动，`redo_paths` 对应验证阶段，`diff` 保留原始会话差异。这个中间状态使用 version 5 清单，受历史裁剪保护。离开检查点后恢复原有的 version 3 或 4 格式。旧版客户端无法读取 version 5。
+
 ### 验证超时控制
 
 ```bash
@@ -298,7 +320,7 @@ agentguard diff --json --path src/main.py
 agentguard diff --under src --path pyproject.toml --exit-code
 ```
 
-历史记录包括会话 ID、状态（complete / incomplete / partially-undone / undone）、UTC 开始与结束时间、退出码、启用的 Hook 和变更路径数量。旧快照缺少的元数据显示为空；没有成功取得进程退出状态时，退出码显示 unknown。只记录会话元数据，不保存启动命令参数。普通历史随 `max_history` 裁剪，固定及待处理恢复会话不计入该数量。
+历史记录包括会话 ID、状态（complete / incomplete / partially-undone / at-checkpoint / undone）、UTC 开始与结束时间、退出码、启用的 Hook 和变更路径数量。旧快照缺少的元数据显示为空；没有成功取得进程退出状态时，退出码显示 unknown。只记录会话元数据，不保存启动命令参数。普通历史随 `max_history` 裁剪，固定及待处理恢复会话不计入该数量。
 
 `history --failed` 仅匹配已记录的非零退出码，包括验证失败及随后已撤销的会话。`--state` 和 `--profile` 可以重复指定，同一选项匹配任一值，不同选项的条件需同时满足。Profile 名称按历史记录精确匹配，删除或重命名当前配置中的 Profile 后仍可查询原名称。这些选项可与路径和阶段筛选组合，`--limit` 在所有筛选完成后生效。
 
@@ -455,7 +477,7 @@ agentguard prune                     # 删除候选会话清单
 agentguard gc --dry-run              # 再检查可释放的内容对象
 ```
 
-运行结束后的自动裁剪和 `prune` 使用相同策略：`snapshots.max_history` 限制未受保护的普通会话数量（按会话 ID 从旧到新排序），额外保留 pinned、incomplete、尚未完全撤销的部分恢复会话，以及 automatic_rollback 为 pending/failed 且尚未完全撤销的会话。已完全撤销的失败恢复会话重新参与普通裁剪。实际保留总数因此可能超过 max_history。
+运行结束后的自动裁剪和 `prune` 使用相同策略。`snapshots.max_history` 限制未受保护的普通会话数量（按会话 ID 从旧到新排序），额外保留 pinned、incomplete、at-checkpoint、尚未完全撤销的部分恢复会话，以及 automatic_rollback 为 pending/failed 且尚未完全撤销的会话。已完全撤销的失败恢复会话重新参与普通裁剪。实际保留总数因此可能超过 max_history。
 
 `pin/unpin` 默认选择最新保留会话，可使用完整 ID 指定，也可对已撤销会话固定以便审计。取消固定不会立即清理，下一次运行或显式 prune 才会裁剪；它也不会解除 incomplete、部分恢复或未完成自动恢复的保护。`history --json` 增加 pinned 和 retention_reasons，文本历史显示 pinned 状态。旧记录默认未固定。
 
@@ -815,7 +837,8 @@ max_history = 30
 - [x] 内核工作区互斥锁、直接子进程持锁与中断标记自动接管
 - [x] 会话内增量快照扫描、复用统计与可复现性能基准
 - [x] 固定大小分块、跨会话块去重、流式归档和块级增量基准
-- [ ] 步级回滚
+- [x] 按 Agent 和验证阶段逐步撤销与重做
+- [ ] 多条验证命令间的独立检查点和逐条回滚
 - [x] 可选 Python/Node.js 子进程 Hook 注入器（协作式命令检查）
 - [x] Python 受保护文件打开拦截、自定义路径规则和无内容审计
 - [x] Node.js 常用 fs 接口防护、异步/ESM 兼容与审计

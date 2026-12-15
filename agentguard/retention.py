@@ -8,6 +8,8 @@ def reasons(record):
     if 'after' not in record:
         protected.append('incomplete')
     if not record.get('undone', False):
+        if record.get('at_checkpoint'):
+            protected.append('at-checkpoint')
         if record.get('restored_paths'):
             protected.append('partially-restored')
         if record.get('automatic_rollback') in ('pending', 'failed'):
