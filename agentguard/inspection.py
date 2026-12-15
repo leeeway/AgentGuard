@@ -22,7 +22,8 @@ def _session_state(record):
 def summary(record):
     complete = 'after' in record
     restored = record.get('restored_paths', [])
-    active = 'before_verification' if record.get('at_checkpoint') else 'after'
+    checkpoint = validation.active_checkpoint(record)
+    active = checkpoint or 'after'
     remaining = [p for p in core.changes(record['before'], record[active]) if p not in restored] if complete else None
     return {
         'id': record['id'],
@@ -41,6 +42,8 @@ def summary(record):
         'command_exit_code': record.get('command_exit_code', record.get('exit_code')),
         'verification': record.get('verification', {'requested': 0, 'exit_codes': [], 'state': 'disabled'}),
         'verification_checkpoint': 'before_verification' in record,
+        'checkpoints': [field.replace('_', '-') for field in validation.checkpoints(record)],
+        'active_checkpoint': checkpoint.replace('_', '-') if checkpoint else None,
         'hooks': record.get('hooks', []),
         'file_protection': record.get('file_protection', False),
         'snapshot_excludes': record.get('snapshot_excludes', []),
@@ -57,8 +60,10 @@ def status_report(history):
         report['session'] = {'id': record['id'], 'state': _session_state(record)}
         if 'after' in record:
             restored = set(record.get('restored_paths', []))
-            phase = 'agent' if record.get('at_checkpoint') else 'session'
-            report['changes'] = [row for row in diff_report(record, phase=phase)['changes'] if row['path'] not in restored]
+            active = validation.active_checkpoint(record) or 'after'
+            before, current = record['before'], record[active]
+            remaining = [path for path in core.changes(before, current) if path not in restored]
+            report['changes'] = _change_rows(before, current, remaining, False, (), None)
     return report
 
 
@@ -99,9 +104,24 @@ def select(history, session=None):
     return history[-1]
 
 
+def _verification_pair(record, number):
+    checkpoints = validation.checkpoints(record)
+    check = record.get('verification', {})
+    if 1 <= number < len(checkpoints):
+        return checkpoints[number - 1], checkpoints[number]
+    if (number == len(checkpoints) and number > 0 and 'after' in record
+            and 'recovered_at' not in record and check.get('state') in ('passed', 'failed')
+            and len(check['exit_codes']) == number):
+        return checkpoints[-1], 'after'
+    raise ValueError(f'No independent snapshot available for verification {number}.')
+
+
 def snapshot_manifest(record, snapshot):
+    if snapshot.startswith('after-verification-'):
+        _, field = _verification_pair(record, int(snapshot.rsplit('-', 1)[1]))
+        return record[field]
     field = snapshot.replace('-', '_')
-    if field not in record:
+    if field not in ('before', 'before_verification', 'after') or field not in record:
         raise ValueError(f"The {snapshot} snapshot is unavailable for session {record['id']}.")
     return record[field]
 
@@ -117,6 +137,9 @@ def snapshot_file(root, session, snapshot, path):
 
 
 def _phase_manifests(record, phase):
+    if phase.startswith('verification-'):
+        start, end = _verification_pair(record, int(phase.split('-')[1]))
+        return record[start], record[end]
     if phase != 'session' and 'before_verification' not in record:
         raise ValueError('No verification checkpoint available for this session.')
     if phase != 'agent' and 'after' not in record:
@@ -193,7 +216,7 @@ def restore_fingerprint(record, operation, paths, *, transition=None):
         'undone': record.get('undone', False), 'restored_paths': sorted(record.get('restored_paths', [])),
     }
     if transition:
-        payload.update(transition=transition, before_verification=record['before_verification'])
+        payload.update(transition=transition, checkpoints={k: record[k] for k in validation.checkpoints(record)})
     return objects.fingerprint(payload)
 
 

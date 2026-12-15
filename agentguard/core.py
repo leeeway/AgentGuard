@@ -231,36 +231,36 @@ class RestoreConflict(ValueError):
         super().__init__(operation + ' refused: files changed since the recorded state: ' + ', '.join(self.conflicts))
 
 
-def step_transition(record, operation):
-    """Resolve adjacent saved states without consulting the live workspace."""
+def step_transition(record, operation, *, step=True):
+    """Move one boundary or go directly to the requested session endpoint."""
     if 'after' not in record or 'before_verification' not in record or 'recovered_at' in record:
         raise ValueError('Step restore requires a completed session with a verification checkpoint and no recovery.')
     if record.get('restored_paths') and not record.get('undone'):
         raise ValueError('Finish the partial undo or redo before using --step.')
-    checkpoint = 'before_verification'
+    fields = validation.snapshot_fields(record)
+    current = validation.active_checkpoint(record) or ('before' if record.get('undone') else 'after')
+    position = fields.index(current)
     if operation == 'undo':
-        if record.get('undone'):
+        if position == 0:
             raise ValueError('Session is already undone.')
-        return (checkpoint, 'before') if record.get('at_checkpoint') else ('after', checkpoint)
-    if record.get('at_checkpoint'):
-        return checkpoint, 'after'
-    if record.get('undone'):
-        return 'before', checkpoint
-    raise ValueError('Session has no undone step to redo.')
+        return current, fields[position - 1] if step else 'before'
+    if current == 'after':
+        raise ValueError('Session has no undone step to redo.')
+    return current, fields[position + 1] if step else 'after'
 
 
-def _move_step(root, record, operation, dry_run, paths):
+def _move_step(root, record, operation, dry_run, paths, step):
     if paths:
         raise ValueError('Cannot select individual paths at a verification checkpoint.')
-    source, target = step_transition(record, operation)
+    source, target = step_transition(record, operation, step=step)
     touched = changes(record[source], record[target])
     _apply_restore(root, record[target], record[source], touched, dry_run, operation.title(),
                    excludes=record.get('snapshot_excludes', []), selective=False)
     if not dry_run:
-        if target == 'before_verification':
-            record['at_checkpoint'] = True
-        else:
+        if target in ('before', 'after'):
             record.pop('at_checkpoint', None)
+        else:
+            record['at_checkpoint'] = True if target == 'before_verification' else target
         record['undone'] = target == 'before'
         # A checkpoint can contain paths absent from both session endpoints.
         record['restored_paths'] = changes(record['before'], record['after']) if record['undone'] else []
@@ -275,7 +275,7 @@ def _move_step(root, record, operation, dry_run, paths):
 def restore(root, record, dry_run=False, paths=(), *, step=False):
     validation.record(record)
     if step or record.get('at_checkpoint'):
-        return _move_step(root, record, 'undo', dry_run, paths)
+        return _move_step(root, record, 'undo', dry_run, paths, step)
     if 'after' not in record:
         raise ValueError('Session is incomplete; automatic undo cannot safely check for later edits.')
     before, after = record['before'], record['after']
@@ -302,14 +302,14 @@ def undone_paths(record):
         # Legacy undone records did not enumerate restored_paths.
         return changes(record['before'], record['after'])
     if record.get('at_checkpoint'):
-        return changes(record['before_verification'], record['after'])
+        return changes(record[validation.active_checkpoint(record)], record['after'])
     return sorted(record.get('restored_paths', []))
 
 
 def reapply(root, record, dry_run=False, paths=(), *, step=False):
     validation.record(record)
     if step or record.get('at_checkpoint'):
-        return _move_step(root, record, 'redo', dry_run, paths)
+        return _move_step(root, record, 'redo', dry_run, paths, step)
     if 'after' not in record:
         raise ValueError('Session is incomplete; no final snapshot is available for redo.')
     available = undone_paths(record)

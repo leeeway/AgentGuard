@@ -11,7 +11,7 @@ import stat
 import uuid
 
 from . import validation
-from .validation import BLOCK_FIELDS, BLOCK_SIZE, SNAPSHOT_FIELDS
+from .validation import BLOCK_FIELDS, BLOCK_SIZE
 
 
 def directory(root):
@@ -136,6 +136,8 @@ def write(root, data, *, defer_verification=False):
 
 
 def packed_version(record):
+    if len(validation.checkpoints(record)) > 1:
+        return 6
     # Older clients would treat a workspace at the checkpoint as fully applied.
     if record.get('at_checkpoint'):
         return 5
@@ -165,8 +167,12 @@ def format_version(record):
     if not isinstance(record, dict):
         raise ValueError('Snapshot record must be an object')
     version = record.get('format_version', 1)
-    if type(version) is not int or version not in (1, 2, 3, 4, 5):
+    if type(version) is not int or version not in (1, 2, 3, 4, 5, 6):
         raise ValueError('Unsupported snapshot format version')
+    if (version == 6) != (len(validation.checkpoints(record)) > 1):
+        raise ValueError('Snapshot format does not match the verification checkpoint sequence')
+    if version == 6:
+        return version
     if (version == 5) != bool(record.get('at_checkpoint')):
         raise ValueError('Snapshot format does not match the checkpoint restore state')
     if version != 4 and (version in (3, 5)) != ('before_verification' in record):
@@ -178,7 +184,7 @@ def unpack(root, record):
     version = format_version(record)
     validation.record(record, object_refs=version >= 2)
     result = copy.deepcopy(record)
-    if version == 5:
+    if version in (5, 6):
         # Keep the original storage policy when repacking after a move or pin.
         result['format_version'] = content_version(record)
     if version >= 2:
@@ -192,7 +198,7 @@ def unpack(root, record):
 def _file_entries(record):
     return (
         entry
-        for field in SNAPSHOT_FIELDS
+        for field in validation.snapshot_fields(record)
         for entry in record.get(field, {}).values()
         if entry['kind'] == 'file'
     )

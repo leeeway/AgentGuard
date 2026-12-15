@@ -97,7 +97,7 @@ def inspect(root, *, sessions=(), check_audit=False):
             if message is not None:
                 issues[name] = {'object': name, 'message': message, 'references': []}
         if issues:
-            for field in validation.SNAPSHOT_FIELDS:
+            for field in validation.snapshot_fields(record):
                 phase = field.replace('_', '-')
                 for filename, entry in sorted(record.get(field, {}).items()):
                     if entry['kind'] == 'file':

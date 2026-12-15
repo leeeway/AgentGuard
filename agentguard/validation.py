@@ -8,9 +8,26 @@ import math
 
 from .profiles import valid_name
 
-SNAPSHOT_FIELDS = ('before', 'before_verification', 'after')
 BLOCK_SIZE = 1024 * 1024
 BLOCK_FIELDS = ('blocks', 'size', 'block_map_hash')
+
+
+def checkpoints(record):
+    """Return the saved boundaries in numeric order, including the Agent result."""
+    fields = {key for key in record if key.startswith('after_verification_')}
+    numbered = tuple(f'after_verification_{i}' for i in range(1, len(fields) + 1))
+    if fields != set(numbered) or (numbered and 'before_verification' not in record):
+        raise ValueError('Invalid verification checkpoint sequence')
+    return ('before_verification', *numbered) if 'before_verification' in record else ()
+
+
+def snapshot_fields(record):
+    return ('before', *checkpoints(record), 'after')
+
+
+def active_checkpoint(record):
+    current = record.get('at_checkpoint')
+    return 'before_verification' if current is True else current
 
 
 def block_map_hash(name, size, blocks):
@@ -89,16 +106,17 @@ def record(value, *, object_refs=False):
     if not isinstance(value, dict):
         raise ValueError('Snapshot record must be an object')
     exclusions(value.get('snapshot_excludes', []))
-    block_refs = object_refs and value.get('format_version') in (4, 5)
+    fields = snapshot_fields(value)
+    block_refs = object_refs and value.get('format_version') in (4, 5, 6)
     manifest(value.get('before'), object_refs=object_refs, block_refs=block_refs)
-    for field in SNAPSHOT_FIELDS[1:]:
+    for field in fields[1:]:
         if field in value:
             manifest(value[field], object_refs=object_refs, block_refs=block_refs)
     scans = value.get('incremental_scans', {})
     if not isinstance(scans, dict):
         raise ValueError('Invalid incremental scan metadata')
     for field, counts in scans.items():
-        if (field not in SNAPSHOT_FIELDS or field not in value or not isinstance(counts, dict)
+        if (field not in fields or field not in value or not isinstance(counts, dict)
                 or set(counts) != {'read_files', 'read_bytes', 'reused_files', 'reused_bytes'}
                 or any(type(n) is not int or n < 0 for n in counts.values())):
             raise ValueError('Invalid incremental scan metadata')
@@ -115,10 +133,12 @@ def record(value, *, object_refs=False):
         raise ValueError('Invalid file protection state')
     if 'undone' in value and type(value['undone']) is not bool:
         raise ValueError('Invalid snapshot undo state')
-    if 'at_checkpoint' in value and (value['at_checkpoint'] is not True
-            or 'before_verification' not in value or 'after' not in value or 'recovered_at' in value
-            or value.get('undone') or value.get('restored_paths')):
-        raise ValueError('Invalid checkpoint restore state')
+    if 'at_checkpoint' in value:
+        cursor = value['at_checkpoint']
+        if ((cursor is not True and cursor not in fields[2:-1])
+                or 'before_verification' not in value or 'after' not in value or 'recovered_at' in value
+                or value.get('undone') or value.get('restored_paths')):
+            raise ValueError('Invalid checkpoint restore state')
     if 'restored_paths' in value:
         restored = value['restored_paths']
         if (not isinstance(restored, list) or any(not isinstance(p, str) for p in restored)
@@ -130,7 +150,9 @@ def record(value, *, object_refs=False):
         raise ValueError('Invalid snapshot exit code')
     if 'command_exit_code' in value and type(value['command_exit_code']) is not int:
         raise ValueError('Invalid command exit code')
-    if 'verification' in value:
+    if 'verification' in value or len(fields) > 3:
+        if 'verification' not in value:
+            raise ValueError('Missing verification metadata')
         check = value['verification']
         if (not isinstance(check, dict) or type(check.get('requested')) is not int
                 or check['requested'] < 0 or not isinstance(check.get('exit_codes'), list)
@@ -138,6 +160,19 @@ def record(value, *, object_refs=False):
                 or any(type(code) is not int for code in check['exit_codes'])
                 or check.get('state') not in ('disabled', 'pending', 'skipped', 'passed', 'failed')):
             raise ValueError('Invalid verification metadata')
+        if len(fields) > 3:
+            # Each intermediate snapshot follows a successful command. The
+            # final command's result lives in "after", never in a second copy.
+            intermediate = len(fields) - 3
+            codes = check['exit_codes']
+            finished = check['state'] in ('passed', 'failed')
+            if (check['requested'] <= intermediate or any(codes[:intermediate])
+                    or len(codes) != intermediate + int(finished)
+                    or (finished and 'after' not in value)
+                    or (not finished and check['state'] != 'pending')
+                    or (check['state'] == 'passed' and (codes[-1] or len(codes) != check['requested']))
+                    or (check['state'] == 'failed' and not codes[-1])):
+                raise ValueError('Invalid verification checkpoint sequence')
         timeout = check.get('timeout_seconds')
         if timeout is not None and (type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0):
             raise ValueError('Invalid verification timeout')

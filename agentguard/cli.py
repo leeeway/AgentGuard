@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from itertools import islice
 import json
 import math
+import re
 import shlex
 from pathlib import Path
 import subprocess
@@ -14,8 +15,24 @@ from . import archives, core, runtime, inspection, objects, inventory, diagnosti
 from .locking import workspace_lock
 from .snapshots import SessionSnapshots
 
-SNAPSHOT_CHOICES = ('before', 'before-verification', 'after')
-PHASE_CHOICES = ('session', 'agent', 'verification')
+
+class NumberedChoice(click.ParamType):
+    def __init__(self, choices, prefix):
+        self.choices = choices
+        self.numbered = re.compile(re.escape(prefix) + r'[1-9][0-9]{0,8}')
+        self.name = '[' + '|'.join((*choices, prefix + 'N')) + ']'
+
+    def get_metavar(self, param, ctx=None):
+        return self.name
+
+    def convert(self, value, param, ctx):
+        if value in self.choices or self.numbered.fullmatch(value):
+            return value
+        self.fail(f'Expected {self.name} with a positive command number.', param, ctx)
+
+
+SNAPSHOT = NumberedChoice(('before', 'before-verification', 'after'), 'after-verification-')
+PHASE = NumberedChoice(('session', 'agent', 'verification'), 'verification-')
 
 
 class GuardGroup(click.Group):
@@ -50,7 +67,7 @@ def init():
 @click.option('--no-verify', is_flag=True, help='Disable profile verification, its timeout, and its checkpoint for this run.')
 @click.option('--verify', multiple=True, help='Validation command after success; repeat to run checks in order.')
 @click.option('--verify-checkpoint/--no-verify-checkpoint', default=None,
-              help='Save a workspace snapshot before the first verification command.')
+              help='Save a workspace snapshot before each verification command.')
 @click.option('--verify-timeout', type=click.FloatRange(min=0, min_open=True), help='Maximum seconds per verification command (noninteractive).')
 @click.argument('command', nargs=-1, type=click.UNPROCESSED, required=True)
 def run(command, incremental, python_hooks, node_hooks, rollback_on_failure, verify, verify_timeout,
@@ -136,17 +153,18 @@ def run(command, incremental, python_hooks, node_hooks, rollback_on_failure, ver
             if code != 0 and validators:
                 record['verification']['state'] = 'skipped'
             if code == 0 and validators:
-                if verify_checkpoint:
-                    capture_final = False
-                    try:
-                        snapshots.save_phase(record, 'before_verification')
-                    except (OSError, ValueError) as exc:
-                        raise click.ClickException(f'Could not save verification checkpoint: {exc}') from exc
-                    capture_final = True
                 for index, argv in enumerate(validators, 1):
+                    if verify_checkpoint:
+                        capture_final = False
+                        field = 'before_verification' if index == 1 else f'after_verification_{index - 1}'
+                        try:
+                            snapshots.save_phase(record, field)
+                        except (OSError, ValueError) as exc:
+                            raise click.ClickException(f'Could not save verification checkpoint before command {index}: {exc}') from exc
                     click.echo(f'Running verification {index}/{len(validators)}.', err=True)
                     decision = core.evaluate(argv, settings)
                     audit.append(audit_path, 'cli', f'verification.{index}', 'confirmed' if decision['decision'] == 'confirmation-required' else decision['decision'], decision['matched_rules'])
+                    capture_final = True
                     try:
                         code, timed_out = processes.verify(argv, env, verify_timeout, lock_fd=lock_fd)
                         if timed_out:
@@ -259,7 +277,7 @@ def _restore_session(apply, operation, root, record, dry_run, paths, as_json, *,
     if record is not None and (step or record.get('at_checkpoint')):
         if paths:
             raise click.UsageError('Cannot use --path at a verification checkpoint. Finish undo or redo first.')
-        transition = core.step_transition(record, operation)
+        transition = core.step_transition(record, operation, step=step)
     fingerprint = None
     needs_fingerprint = expect_fingerprint is not None or (dry_run and as_json)
     if needs_fingerprint and record is not None and 'after' in record:
@@ -385,7 +403,7 @@ def status(as_json):
               help='Match this recorded session state; repeatable.')
 @click.option('--profile', 'profile_names', multiple=True, help='Match this recorded profile name; repeatable.')
 @click.option('--failed', is_flag=True, help='Only show sessions with a recorded nonzero exit code.')
-@click.option('--phase', type=click.Choice(PHASE_CHOICES), help='Only show sessions with changes in this phase.')
+@click.option('--phase', type=PHASE, help='Only show sessions with changes in this phase.')
 @click.option('--path', 'paths', multiple=True, help='Match changes to this exact workspace-relative path; repeatable.')
 @click.option('--under', 'subtrees', multiple=True, metavar='DIR', help='Match changes in this directory or its descendants; repeatable.')
 def history_command(as_json, limit, phase, paths, subtrees, states, profile_names, failed):
@@ -407,13 +425,15 @@ def history_command(as_json, limit, phase, paths, subtrees, states, profile_name
         changed = row['changed_paths'] if row['changed_paths'] is not None else 'unknown'
         recovered = '  recovered' if row['recovered_at'] else ''
         click.echo(f"{row['id']}  {row['state']}  exit={code}  changed={changed}  recovery={row['automatic_rollback']}  verification={row['verification']['state']}  profile={row['profile'] or '-'}  pinned={row['pinned']}{recovered}")
+        if row['active_checkpoint']:
+            click.echo('  Active checkpoint: ' + row['active_checkpoint'])
         if 'matched_paths' in row:
             click.echo(f"  {row['matched_phase']}: " + json.dumps(row['matched_paths'], ensure_ascii=False))
 
 
 @main.command('diff')
 @click.option('--session', help='Exact session ID from history; defaults to the latest session.')
-@click.option('--phase', type=click.Choice(PHASE_CHOICES), default='session',
+@click.option('--phase', type=PHASE, default='session',
               help='Limit the diff to the agent or verification phase when a checkpoint is available.')
 @click.option('--json', 'as_json', is_flag=True, help='Emit the selected comparison as JSON.')
 @click.option('--contents', is_flag=True, help='Show text contents, which may include secrets.')
@@ -432,8 +452,8 @@ def diff_command(session, phase, as_json, contents, paths, subtrees, exit_code):
 @main.command('compare')
 @click.argument('from_session')
 @click.argument('to_session')
-@click.option('--from-snapshot', type=click.Choice(SNAPSHOT_CHOICES), default='after', show_default=True)
-@click.option('--to-snapshot', type=click.Choice(SNAPSHOT_CHOICES), default='after', show_default=True)
+@click.option('--from-snapshot', type=SNAPSHOT, default='after', show_default=True)
+@click.option('--to-snapshot', type=SNAPSHOT, default='after', show_default=True)
 @click.option('--json', 'as_json', is_flag=True, help='Emit the chosen snapshots and their differences as JSON.')
 @click.option('--contents', is_flag=True, help='Show text contents, which may include secrets.')
 @click.option('--path', 'paths', multiple=True, help='Only show this recorded workspace-relative path; repeatable.')
@@ -451,7 +471,7 @@ def compare_command(from_session, to_session, from_snapshot, to_snapshot, as_jso
 
 @main.command('drift')
 @click.option('--session', help='Full session ID; defaults to the latest recorded session.')
-@click.option('--snapshot', type=click.Choice(SNAPSHOT_CHOICES), default='after', show_default=True)
+@click.option('--snapshot', type=SNAPSHOT, default='after', show_default=True)
 @click.option('--json', 'as_json', is_flag=True, help='Emit the baseline and workspace changes as JSON.')
 @click.option('--contents', is_flag=True, help='Show text contents, which may include secrets.')
 @click.option('--path', 'paths', multiple=True, help='Check only this exact workspace-relative path; repeatable.')
@@ -478,7 +498,7 @@ def _emit_diff(report, as_json, contents, *, exit_code):
 
 @main.command('show')
 @click.option('--session', help='Full session ID; defaults to the latest recorded session.')
-@click.option('--snapshot', type=click.Choice(SNAPSHOT_CHOICES),
+@click.option('--snapshot', type=SNAPSHOT,
               default='after', show_default=True, help='Select the recorded version of the file.')
 @click.argument('path')
 def show_command(session, snapshot, path):
@@ -490,7 +510,7 @@ def show_command(session, snapshot, path):
 @main.command('export')
 @click.argument('destination', type=click.Path(dir_okay=False, path_type=Path), required=False)
 @click.option('--session', help='Full session ID; defaults to the latest recorded session.')
-@click.option('--snapshot', type=click.Choice(SNAPSHOT_CHOICES), default='after', show_default=True)
+@click.option('--snapshot', type=SNAPSHOT, default='after', show_default=True)
 @click.option('--under', 'directories', multiple=True, metavar='DIR', help='Export this recorded directory and its descendants; repeatable.')
 @click.option('--path', 'paths', multiple=True, help='Export this exact recorded path; repeatable.')
 @click.option('--gzip', 'compress', is_flag=True, help='Compress the tar archive with gzip.')
@@ -534,7 +554,7 @@ def export_command(destination, session, snapshot, directories, paths, compress,
 @main.command('verify-export')
 @click.argument('source', type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @click.option('--session', help='Full session ID; defaults to the latest recorded session.')
-@click.option('--snapshot', type=click.Choice(SNAPSHOT_CHOICES), default='after', show_default=True)
+@click.option('--snapshot', type=SNAPSHOT, default='after', show_default=True)
 @click.option('--under', 'directories', multiple=True, metavar='DIR', help='Check this recorded directory and its descendants; repeatable.')
 @click.option('--path', 'paths', multiple=True, help='Check this exact recorded path; repeatable.')
 @click.option('--json', 'as_json', is_flag=True, help='Emit the verification report as JSON.')

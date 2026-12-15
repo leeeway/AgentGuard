@@ -157,41 +157,45 @@ agentguard run --rollback-on-failure \
 
 `history --json` 增加 `command_exit_code`（主命令退出码）和 `verification`（请求次数、已执行退出码、状态）。状态为 disabled、pending、skipped、passed 或 failed。不保存验证命令参数，验证程序自身的终端输出不做遮蔽。
 
-### 验证前检查点
+### 验证前检查点与逐条回滚
+
+通过 `--verify-checkpoint` 或 Profile 的 `verify_checkpoint = true` 启用。Agent 成功退出后，在每条验证命令启动前保存独立快照。最后一条执行的命令共用会话结束快照。未启用检查点时，仍只记录整个会话的起止状态。
+
+例如，下面的第一条验证命令格式化源码，第二条运行测试。想保留格式化结果、只撤销测试产生的文件时，执行一次 `undo --step`。
 
 ```bash
-agentguard run --verify-checkpoint --verify 'python -m unittest discover -s tests' -- python agent_worker.py
-agentguard diff --phase agent
-agentguard diff --phase verification
-agentguard diff --phase agent --contents --path src/main.py
-agentguard diff --phase verification --json
-```
-
-可通过 `--verify-checkpoint` 或 Profile 中的 `verify_checkpoint = true` 启用检查点。主命令成功退出时额外保存一次快照，再运行验证。`--phase agent` 比较会话开始与检查点，`--phase verification` 比较检查点与会话结束。默认 `diff` 和撤销、重做仍以整个会话为单位。自动回滚后仍可查看两段差异。
-
-主命令失败时跳过检查点和验证。保存检查点失败时，验证不会启动，会话保留起始快照供 `recover` 使用。会话中断后，已保存的检查点仍可用于查看 Agent 阶段。补录的结束快照可能包含后续工作区编辑，补录后只提供 Agent 阶段差异和完整会话差异。`history --json` 的 `verification_checkpoint` 字段标记是否有检查点。
-
-### 按阶段撤销和重做
-
-如果测试或格式化工具改写了源文件，可以用 `undo --step` 只撤销验证阶段，保留 Agent 的改动。启动时需启用 `--verify-checkpoint`，也可以使用启用了检查点的 Profile。
-
-```bash
-agentguard run --verify-checkpoint --verify "python check.py" -- python edit.py
+agentguard run --verify-checkpoint --incremental \
+  --verify 'python format.py' --verify 'python -m pytest' -- python edit.py
+agentguard diff --phase verification-2
 agentguard undo --step --dry-run --json
-agentguard undo --step             # 会话结束 → 验证前
-agentguard status --json           # 查看保留下来的 Agent 改动
-agentguard undo --step             # 验证前 → 会话开始
-agentguard redo --step             # 会话开始 → 验证前
-agentguard redo --step             # 验证前 → 会话结束
+agentguard undo --step                    # 回到格式化之后、测试之前
+agentguard status --json
+agentguard redo --step                    # 恢复测试后的文件状态
 ```
 
-一步对应 Agent 或整个验证阶段。多条 `--verify` 命令共用一个阶段。即使某一步没有文件差异，也会移动到相邻快照。重做从快照恢复文件，不重新执行命令。停在验证前时，普通 `undo` 退到会话开始，普通 `redo` 前进到会话结束。
+连续使用 `undo --step` 从后往前依次撤销每条验证命令，最后撤销 Agent 的改动。`redo --step` 按原顺序恢复文件，不重新运行命令。即使相邻快照内容相同，也会移动一步。停在任一检查点时，普通 `undo` 直接退到会话开始，普通 `redo` 直接前进到会话结束。
 
-`--step` 沿用会话选择、工作区锁、内容校验和冲突预检。可配合 `--session`、`--dry-run`、`--json` 和 `--expect-fingerprint`。分步操作的 JSON 额外返回 `from_snapshot` 和 `to_snapshot`，预览指纹包含这两个阶段和检查点内容。若任一待恢复路径有后续编辑，整步会被拒绝。
+### 查找单条验证命令的改动
 
-没有检查点、缺少结束快照或已通过 `recover` 补录的会话不能分步恢复。`--step` 与 `--path`、`--all` 互斥。按文件部分恢复的会话需要先完成撤销或重做，停在验证前时也不能单独恢复某个路径。
+编号从 1 开始。`--phase agent` 查看 Agent 改动，`--phase verification` 查看全部验证的净改动，`--phase verification-N` 只比较第 N 条验证前后的快照。默认 `diff` 仍展示完整会话的原始差异。
 
-停在验证前时，`history --state at-checkpoint` 可列出对应会话。`status` 和 `remaining_paths` 反映 Agent 阶段的改动，`redo_paths` 对应验证阶段，`diff` 保留原始会话差异。这个中间状态使用 version 5 清单，受历史裁剪保护。离开检查点后恢复原有的 version 3 或 4 格式。旧版客户端无法读取 version 5。
+```bash
+agentguard history --phase verification-2 --under src
+agentguard diff --phase verification-1 --contents --path src/main.py
+agentguard show --snapshot after-verification-1 -- src/main.py
+agentguard export --snapshot after-verification-1 --dry-run --json
+```
+
+`before-verification` 是第一条验证之前的快照。`after-verification-N` 指第 N 条命令结束时的快照，最后一条对应 `after`。这些名称也可用于 `compare`、`drift` 和 `verify-export`。`history --json` 的 `checkpoints` 按顺序列出起止快照之间的检查点，`active_checkpoint` 表示当前停留的检查点，未停留时为 `null`。
+
+### 恢复保护与兼容性
+
+- `--step` 沿用会话选择、工作区锁、内容校验和冲突预检，可配合 `--session`、`--dry-run`、`--json` 和 `--expect-fingerprint`。JSON 中的 `from_snapshot`、`to_snapshot` 标明移动方向。指纹覆盖起止快照、完整检查点序列及当前操作。若待恢复路径有后续编辑，整步会被拒绝。
+- `--step` 与 `--path`、`--all` 互斥。按文件部分恢复的会话需要先完成撤销或重做。停在检查点时也不能单独恢复某个路径。
+- `history --state at-checkpoint` 列出停在检查点的会话，这些会话受历史裁剪保护。`status` 和 `remaining_paths` 反映从会话开始到当前检查点的净改动，`redo_paths` 对应从当前检查点到会话结束的净改动。
+- 主命令失败时跳过验证。验证失败或超时时保留该条命令的结果，后续命令不生成检查点。启用 `--rollback-on-failure` 仍会自动撤销整个会话，之后可以逐步重做。
+- 检查点保存失败会阻止下一条命令启动，保留已保存的快照，可用 `recover` 补录结束状态。没有检查点、缺少结束快照或已经补录的会话不能分步恢复。补录后仍能查看两端都有独立快照的验证改动，补录的结束状态不会归到某一条命令。
+- 多个检查点使用 version 6 清单，旧客户端无法读取。仅有一个检查点的会话沿用 version 3 或 4，停在该检查点时使用 version 5。旧会话若只记录了整个验证阶段，仍按整个阶段撤销和重做。每增加一条验证命令会多一次快照扫描，大型工作区可配合 `--incremental` 减少重复读取。
 
 ### 验证超时控制
 
@@ -343,7 +347,7 @@ agentguard compare "$FIRST_SESSION_ID" "$SECOND_SESSION_ID" \
   --from-snapshot before-verification --to-snapshot before --path src/main.py --contents
 ```
 
-`compare` 接受两个完整会话 ID，默认比较两次会话的结束快照。两侧均可选 `before`、`before-verification` 或 `after`。默认只读取快照清单，添加 `--contents` 后才读取并校验所选变更的内容对象。旧格式内嵌文件与新版对象按内容和权限比较。
+`compare` 接受两个完整会话 ID，默认比较两次会话的结束快照。两侧均可选 `before`、`before-verification`、`after-verification-N` 或 `after`。默认只读取快照清单，添加 `--contents` 后才读取并校验所选变更的内容对象。旧格式内嵌文件与新版对象按内容和权限比较。
 
 JSON 的 `from` 和 `to` 标明各自的会话、快照阶段和排除规则，`changes` 沿用 `diff` 的结构。新增与删除表示路径在其中一份清单中出现。两次会话采用不同的排除规则时，请结合各自的记录范围解读。
 
@@ -355,7 +359,7 @@ agentguard drift --under src --under tests --path pyproject.toml --exit-code
 agentguard drift --snapshot before --path src/main.py --contents
 ```
 
-`drift` 默认将当前工作区与最新会话的结束快照比较。可用 `--session` 指定完整会话 ID，并用 `--snapshot` 选择 `before`、`before-verification` 或 `after`。比较沿用该会话的排除规则和当前配置的快照容量预算。`--path` 检查精确路径，`--under` 检查目录本身及其后代。两种选项都可重复或组合使用，重叠范围只检查一次。
+`drift` 默认将当前工作区与最新会话的结束快照比较。可用 `--session` 指定完整会话 ID，并用 `--snapshot` 选择 `before`、`before-verification`、`after-verification-N` 或 `after`。比较沿用该会话的排除规则和当前配置的快照容量预算。`--path` 检查精确路径，`--under` 检查目录本身及其后代。两种选项都可重复或组合使用，重叠范围只检查一次。
 
 比较期间持有工作区锁。默认以最多 1 MiB 的读取块计算当前文件的内容哈希。显式传入 `--contents` 可查看正文差异，此模式会保留当前文件内容。JSON 返回会话 ID、快照阶段、会话排除规则和 `changes`。加上 `--exit-code` 后，有差异返回 3，无差异返回 0，读取或检查失败返回 1。
 
@@ -381,7 +385,7 @@ agentguard export /tmp/agentguard-review.tar --under src --path pyproject.toml \
   --expect-fingerprint "$EXPORT_FINGERPRINT"
 ```
 
-`export` 默认导出最新会话的结束快照。可通过 `--session` 指定完整会话 ID，通过 `--snapshot` 选择 `before`、`before-verification` 或 `after`。可重复用 `--under` 选择快照内的目录，归档同时保留其父目录和相对路径。
+`export` 默认导出最新会话的结束快照。可通过 `--session` 指定完整会话 ID，通过 `--snapshot` 选择 `before`、`before-verification`、`after-verification-N` 或 `after`。可重复用 `--under` 选择快照内的目录，归档同时保留其父目录和相对路径。
 
 `--path` 选择精确路径，可与 `--under` 组合，重叠条目只导出一次。`--dry-run` 可省略目标路径，预览归档条目和未压缩的文件总字节数。预览从清单和对象元数据统计大小，正式导出时才读取并校验新版对象正文。`--json` 在预览和正式导出时都可返回会话、条目和大小。
 
@@ -430,7 +434,7 @@ agentguard run --no-incremental -- python edit.py
 
 各阶段都保存完整清单，并在发布前逐个校验所有引用对象的 SHA-256，同一对象每阶段只校验一次。被复用文件仍计入容量预算。扫描中断可能留下未引用的对象，可用 `gc --dry-run` 检查。撤销、重做、补录和工作区差异检查仍独立读取所需内容。
 
-`history --json` 中的 `incremental_scans` 按 `before`、`before_verification`、`after` 列出已完成的增量扫描。每项包含实际读取的工作区文件数和字节数（`read_files`、`read_bytes`），以及复用的文件数和字节数（`reused_files`、`reused_bytes`）。统计不含对象校验读取量。普通会话返回空对象。
+`history --json` 中的 `incremental_scans` 按 `before`、`before_verification`、`after_verification_N`、`after` 列出已完成的增量扫描。每项包含实际读取的工作区文件数和字节数（`read_files`、`read_bytes`），以及复用的文件数和字节数（`reused_files`、`reused_bytes`）。统计不含对象校验读取量。普通会话返回空对象。
 
 增量模式依赖文件系统可靠更新元数据。若存储系统会缓存或保留全部上述属性，内容变化可能被漏记，建议使用 `--no-incremental`。请避免其他进程并发改写工作区。大量文件同时变化、对象校验或磁盘同步占主导时，提速幅度可能有限。
 
@@ -504,7 +508,7 @@ agentguard gc             # 删除无引用内容对象
 
 `snapshots.max_history` 裁剪会话清单后，内容对象保留至显式执行 `gc`。垃圾回收与运行、撤销共用工作区锁，先读取并校验所有保留会话，再删除不被引用的对象。已撤销会话仍可用于差异审计，因此它们引用的内容会保留。存在损坏清单、丢失对象或哈希不匹配时停止清理，不自动修复或丢弃历史。
 
-含分块文件的会话使用 version 4，可同时包含验证前检查点。只引用整文件对象的会话使用 version 2，含验证前检查点时使用 version 3。当前版本兼容旧清单，不会批量迁移历史。旧版 AgentGuard 无法读取 version 4，请先升级共用此工作区的客户端，再启用分块。请保护 `.agentguard/` 的访问权限，内容对象以明文保存。
+多检查点会话使用 version 6。其他会话停在检查点时使用 version 5，含分块文件时使用 version 4，只引用整文件对象时按是否含检查点使用 version 3 或 2。当前版本兼容旧清单，不会批量迁移历史。旧版 AgentGuard 无法读取 version 4，请先升级共用此工作区的客户端，再启用分块。请保护 `.agentguard/` 的访问权限，内容对象以明文保存。
 
 ### 会话决策审计
 
@@ -838,7 +842,7 @@ max_history = 30
 - [x] 会话内增量快照扫描、复用统计与可复现性能基准
 - [x] 固定大小分块、跨会话块去重、流式归档和块级增量基准
 - [x] 按 Agent 和验证阶段逐步撤销与重做
-- [ ] 多条验证命令间的独立检查点和逐条回滚
+- [x] 多条验证命令间的独立检查点、按编号查看差异和逐条回滚
 - [x] 可选 Python/Node.js 子进程 Hook 注入器（协作式命令检查）
 - [x] Python 受保护文件打开拦截、自定义路径规则和无内容审计
 - [x] Node.js 常用 fs 接口防护、异步/ESM 兼容与审计
